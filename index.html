@@ -397,7 +397,7 @@ function fitToLaps_(fit, zones) {
     z.forEach(function (v, i) { total[i] += v; });
     cum += secs;
     return { kind: KIND[l[23]] || 'run', secs: secs, cum: cum, min: Math.round(secs / 6) / 10, km: km,
-      pace: km ? Math.round(secs / km) : null, hr: l[15] || null, hrMax: l[16] || null, zones: z };
+      pace: km ? Math.round(secs / km) : null, hr: l[15] || null, hrMax: l[16] || null, zones: z, step: l[71] != null ? l[71] : null };
   });
   return { laps: laps, zones: total };
 }
@@ -1372,13 +1372,44 @@ function zoneBar(z){
   return `<h3 style="margin-top:14px">Tiempo en cada zona</h3><div style="display:flex;height:14px;border-radius:99px;overflow:hidden;background:var(--surface2)">${z.map((v,i)=>v?`<i title="${Z[i]?Z[i][0]:''}" style="width:${v/T*100}%;background:${ZCOL[i]}"></i>`:'').join('')}</div>
    <div class="legend" style="margin-top:6px">${z.map((v,i)=>`<span><i class="dotc" style="background:${ZCOL[i]}"></i>${Z[i]?Z[i][0]:'Z'+(i+1)} ${fmtDur(v)} (${Math.round(v/T*100)}%)</span>`).join('')}</div>`;
 }
+function lapSecs(p){return p.secs??(p.min!=null?Math.round(p.min*60):0)}
+// Junta las vueltas automáticas de 1 km en bloques del entreno (calentamiento, series, recuperaciones…)
+function groupLaps(laps){
+  const G=[];let cur=null;const hasStep=laps.some(p=>p.step!=null);
+  laps.forEach(p=>{
+    const k=p.kind||'run',same=cur&&cur.kind===k&&(hasStep?cur.step===p.step:(cur.open||k!=='run'));
+    if(!same){cur={kind:p.kind||'run',step:p.step,laps:[],open:true};G.push(cur)}
+    cur.laps.push(p);
+    if(!hasStep&&!(p.km!=null&&Math.abs(p.km-1)<0.02))cur.open=false; // una vuelta que no es de 1 km cierra el bloque
+  });
+  G.forEach((g,i)=>{
+    const secs=g.laps.reduce((a,p)=>a+lapSecs(p),0),km=Math.round(g.laps.reduce((a,p)=>a+(+p.km||0),0)*100)/100;
+    const hw=g.laps.filter(p=>p.hr&&lapSecs(p));g.secs=secs;g.km=km;g.pace=km?secs/km:null;
+    g.hr=hw.length?Math.round(hw.reduce((a,p)=>a+p.hr*lapSecs(p),0)/hw.reduce((a,p)=>a+lapSecs(p),0)):null;
+    g.hrMax=Math.max(0,...g.laps.map(p=>p.hrMax||0))||null;
+    g.zones=g.laps.some(p=>p.zones)?g.laps.reduce((z,p)=>(p.zones||[]).map((v,j)=>v+(z[j]||0)),[]):null;
+  });
+  let n=0;G.forEach((g,i)=>{
+    if(g.kind!=='run'){g.label=LAPK[g.kind];return}
+    const nearRec=(G[i-1]&&G[i-1].kind==='rec')||(G[i+1]&&G[i+1].kind==='rec');
+    g.label=nearRec?'Serie '+(++n):'Rodaje';
+  });
+  return G;
+}
+function lapRows(list,named){
+  let cum=0;const Z=S.run.zones||[];
+  return list.map((p,i)=>{const sec=named?p.secs:lapSecs(p);cum+=sec||0;
+    const zt=p.zones&&p.zones.reduce((a,b)=>a+b,0)?p.zones.map((v,j)=>v>=5?`<span style="color:${ZCOL[j]};font-weight:600">${Z[j]?Z[j][0]:''}</span>&nbsp;${fmtDur(v)}`:'').filter(Boolean).join('<br>'):(p.hr?runZone(p.hr):'');
+    return `<tr${p.kind==='rec'?' class="muted"':''}><td>${i+1}</td><td>${named?esc(p.label):(LAPK[p.kind]||'Carrera')}</td><td>${sec?fmtDur(sec):''}</td><td class="muted">${sec?fmtDur(cum):''}</td><td>${p.km!=null?String(p.km).replace('.',','):''}</td><td>${fmtPace(p.pace)}</td><td>${p.hr??''}</td><td>${p.hrMax??''}</td><td class="small" style="white-space:nowrap">${zt}</td></tr>`}).join('');
+}
 function lapsTable(l){
   if(!l.laps||!l.laps.length)return '';
-  let cum=0;const Z=S.run.zones||[];
-  const rows=l.laps.map((p,i)=>{const sec=p.secs??(p.min!=null?Math.round(p.min*60):null);if(sec)cum=p.cum??(cum+sec);
-    const zt=p.zones&&p.zones.reduce((a,b)=>a+b,0)?p.zones.map((v,j)=>v>=5?`<span style="color:${ZCOL[j]};font-weight:600">${Z[j]?Z[j][0]:''}</span>&nbsp;${fmtDur(v)}`:'').filter(Boolean).join('<br>'):(p.hr?runZone(p.hr):'');
-    return `<tr${p.kind==='rec'?' class="muted"':''}><td>${i+1}</td><td>${LAPK[p.kind]||'Carrera'}</td><td>${sec?fmtDur(sec):''}</td><td class="muted">${sec?fmtDur(cum):''}</td><td>${p.km!=null?String(p.km).replace('.',','):''}</td><td>${fmtPace(p.pace)}</td><td>${p.hr??''}</td><td>${p.hrMax??''}</td><td class="small" style="white-space:nowrap">${zt}</td></tr>`}).join('');
-  return `<h3 style="margin-top:14px">Tramos</h3><div style="overflow-x:auto;margin:0 -4px"><table class="laps"><thead><tr><th>#</th><th>Tipo</th><th>Tiempo</th><th>Acum.</th><th>Km</th><th>Ritmo</th><th>FC</th><th>Máx</th><th>Zonas</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  const head=`<thead><tr><th>#</th><th>Tipo</th><th>Tiempo</th><th>Acum.</th><th>Km</th><th>Ritmo</th><th>FC</th><th>Máx</th><th>Zonas</th></tr></thead>`;
+  const G=groupLaps(l.laps);
+  const raw=`<div style="overflow-x:auto;margin:0 -4px"><table class="laps">${head}<tbody>${lapRows(l.laps,false)}</tbody></table></div>`;
+  if(G.length>1&&G.length<l.laps.length)return `<h3 style="margin-top:14px">Bloques del entreno</h3><div style="overflow-x:auto;margin:0 -4px"><table class="laps">${head}<tbody>${lapRows(G,true)}</tbody></table></div>
+    <details><summary>Ver vueltas del reloj (${l.laps.length})</summary>${raw}</details>`;
+  return `<h3 style="margin-top:14px">${G.length===1&&l.laps.length>1?'Vueltas por km':'Tramos'}</h3>${raw}`;
 }
 function delRun(id){if(!confirm('¿Borrar esta carrera?'))return;S.run.logs=S.run.logs.filter(l=>l.id!==id);S.deleted.push(id);save();closeModal();render()}
 
