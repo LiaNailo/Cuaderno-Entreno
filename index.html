@@ -139,6 +139,8 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
 .seg button{all:unset;cursor:pointer;padding:6px 12px;font-size:13px;color:var(--muted)}
 .seg button.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.coach{margin-top:12px;border-left:4px solid var(--accent);background:var(--accent-soft);border-radius:8px;padding:10px 12px}
+table.laps th,table.laps td{padding:5px 6px;font-size:13px;white-space:nowrap}
 .week-h{font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:22px 0 8px}
 @media (prefers-color-scheme:dark){.note-g{color:color-mix(in srgb,var(--gc) 55%,white);border-left-color:color-mix(in srgb,var(--gc) 70%,white)}}
 @media (max-width:760px){
@@ -210,7 +212,7 @@ function json_(obj) {
 // La app lee los datos
 function doGet(e) {
   if (!e || !e.parameter || e.parameter.token !== TOKEN) return json_({ error: 'token' });
-  if (e.parameter.info) return json_({ garmin: true, hasKey: !!PropertiesService.getScriptProperties().getProperty('GARMIN_KEY') });
+  if (e.parameter.info) return json_({ garmin: true, version: GARMIN_VERSION, hasKey: !!PropertiesService.getScriptProperties().getProperty('GARMIN_KEY') });
   const txt = getFile_().getBlob().getDataAsString();
   return ContentService.createTextOutput(txt || '{}').setMimeType(ContentService.MimeType.JSON);
 }
@@ -306,16 +308,6 @@ function garminToRun_(a) {
     pace: km ? Math.round(secs / km) : null, notes: '', laps: [], name: a.activityName || '',
     fromGarmin: true, updatedAt: new Date().toISOString()
   };
-  try {
-    const sp = garminGet_('/activity-service/activity/' + a.activityId + '/splits');
-    const laps = (sp && sp.lapDTOs) || [];
-    if (laps.length > 1) run.laps = laps.map(function (l) {
-      const lkm = Math.round((l.distance || 0) / 10) / 100;
-      return { kind: (l.intensityType === 'RECOVERY' || l.intensityType === 'REST') ? 'rec' : 'run',
-        min: Math.round((l.duration || 0) / 6) / 10, km: lkm, pace: lkm ? Math.round((l.duration || 0) / lkm) : null,
-        hr: l.averageHR ? Math.round(l.averageHR) : null, hrMax: l.maxHR ? Math.round(l.maxHR) : null };
-    });
-  } catch (e) {}
   return run;
 }
 
@@ -325,9 +317,132 @@ function guessSession_(run, d) {
   const week = Math.floor((new Date(run.date + 'T12:00:00') - new Date(r.start + 'T12:00:00')) / (7 * 864e5)) + 1;
   run.week = week;
   const done = {}; (r.logs || []).forEach(function (l) { if (l.sid) done[l.sid] = true; });
+  const m = String(run.name || '').match(/SEM\s*(\d+)\s*[-_ ]?\s*([A-C])\b/i);
+  if (m) { const id = m[1] + '-' + m[2].toUpperCase(); if (r.sessions.some(function (s) { return s.id === id; }) && !done[id]) { run.sid = id; run.auto = true; run.week = +m[1]; return; } }
   const s = r.sessions.filter(function (s) { return s.week === week && !done[s.id]; })
     .sort(function (a, b) { return (a.optional ? 1 : 0) - (b.optional ? 1 : 0) || String(a.label).localeCompare(String(b.label)); })[0];
   if (s) { run.sid = s.id; run.auto = true; }
+}
+
+// Lee el archivo .FIT de la carrera: tramos (laps) y segundos de pulso en cada zona
+const GARMIN_VERSION = 2;
+function parseFit_(bytes) {
+  const b = bytes.map ? bytes.map(function (x) { return x & 255; }) : bytes;
+  const hs = b[0], end = hs + (b[4] | b[5] << 8 | b[6] << 16 | b[7] << 24) >>> 0;
+  const defs = {}, records = [], laps = [];
+  let p = hs, lastTs = 0;
+  function rd(size, le, off) {
+    let v = 0;
+    for (let i = 0; i < size; i++) v += b[off + i] * Math.pow(256, le ? i : size - 1 - i);
+    return v;
+  }
+  while (p < end && p < b.length) {
+    const h = b[p++];
+    if (h & 0x80) {               // cabecera de tiempo comprimido
+      const def = defs[(h >> 5) & 3]; if (!def) break;
+      const m = readMsg(def); const off = h & 31;
+      let ts = (lastTs & ~31) + off; if (off < (lastTs & 31)) ts += 32; lastTs = ts; m[253] = ts;
+      store(def, m); continue;
+    }
+    const local = h & 15;
+    if (h & 0x40) {               // definición
+      p++; const le = b[p++] === 0; const num = rd(2, le, p); p += 2; const n = b[p++];
+      const fields = []; for (let i = 0; i < n; i++) { fields.push([b[p], b[p + 1]]); p += 3; }
+      let dev = 0; if (h & 0x20) { const nd = b[p++]; for (let i = 0; i < nd; i++) { dev += b[p + 1]; p += 3; } }
+      defs[local] = { le: le, num: num, fields: fields, dev: dev };
+    } else {
+      const def = defs[local]; if (!def) break;
+      const m = readMsg(def); if (m[253] != null) lastTs = m[253];
+      store(def, m);
+    }
+  }
+  function readMsg(def) {
+    const m = {};
+    def.fields.forEach(function (f) {
+      const s = f[1];
+      if (s === 1 || s === 2 || s === 4) {
+        const v = rd(s, def.le, p);
+        if (v !== Math.pow(256, s) - 1) m[f[0]] = v;
+      }
+      p += s;
+    });
+    p += def.dev;
+    return m;
+  }
+  function store(def, m) { if (def.num === 20) records.push(m); else if (def.num === 19) laps.push(m); }
+  return { records: records, laps: laps };
+}
+
+function zoneIdx_(hr, zones) {
+  for (let i = 0; i < zones.length; i++) if (hr >= zones[i][1] && hr <= zones[i][2]) return i;
+  return hr < zones[0][1] ? 0 : zones.length - 1;
+}
+
+// Convierte el .FIT en tramos para el cuaderno
+function fitToLaps_(fit, zones) {
+  const recs = fit.records.filter(function (r) { return r[253] != null && r[3] != null; });
+  const KIND = { 0: 'run', 1: 'rec', 2: 'warm', 3: 'cool', 4: 'rec', 5: 'run', 6: 'run' };
+  const total = zones.map(function () { return 0; });
+  let cum = 0;
+  const laps = fit.laps.map(function (l) {
+    const secs = Math.round((l[8] != null ? l[8] : l[7] || 0) / 1000);
+    const km = Math.round((l[9] || 0) / 1000) / 100;
+    const st = l[2], en = l[253];
+    const z = zones.map(function () { return 0; });
+    for (let i = 1; i < recs.length; i++) {
+      const t = recs[i][253]; if (st == null || t <= st || t > en) continue;
+      const dt = Math.min(t - recs[i - 1][253], 10);
+      z[zoneIdx_(recs[i][3], zones)] += dt;
+    }
+    z.forEach(function (v, i) { total[i] += v; });
+    cum += secs;
+    return { kind: KIND[l[23]] || 'run', secs: secs, cum: cum, min: Math.round(secs / 6) / 10, km: km,
+      pace: km ? Math.round(secs / km) : null, hr: l[15] || null, hrMax: l[16] || null, zones: z };
+  });
+  return { laps: laps, zones: total };
+}
+
+function garminFit_(activityId, zones) {
+  const r = UrlFetchApp.fetch(GARMIN_API + '/download-service/files/activity/' + activityId,
+    { headers: { Accept: 'application/zip, application/x-zip-compressed, application/octet-stream', Authorization: 'Bearer ' + garminToken_(false) }, muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error('FIT ' + r.getResponseCode());
+  const blob = r.getBlob().setContentType('application/zip');
+  let files; try { files = Utilities.unzip(blob); } catch (e) { files = [blob]; }
+  const fitBlob = files.filter(function (f) { return /\.fit$/i.test(f.getName() || '') ; })[0] || files[0];
+  return fitToLaps_(parseFit_(fitBlob.getBytes()), zones);
+}
+
+// Añade tramos y zonas a una carrera del Garmin (si aún no los tiene)
+function addFitDetail_(run, d) {
+  const zones = (d.run && d.run.zones) || [['Z1', 0, 132], ['Z2', 133, 145], ['Z3', 146, 159], ['Z4', 160, 172], ['Z5', 173, 999]];
+  try {
+    const f = garminFit_(run.garminId, zones);
+    if (f.laps.length) run.laps = f.laps;
+    run.zoneSecs = f.zones; run.fit = GARMIN_VERSION; run.updatedAt = new Date().toISOString();
+    return true;
+  } catch (e) { run.fitError = String(e.message || e); return false; }
+}
+
+// Feedback del entrenador: Claude deja un archivo .json por análisis en la carpeta «Cuaderno entrenador» de tu Drive
+function applyCoach_(d) {
+  const fit = DriveApp.getFoldersByName('Cuaderno entrenador');
+  if (!fit.hasNext()) return;
+  const files = [], it = fit.next().getFiles();
+  while (it.hasNext()) { const f = it.next(); if (/\.json$/i.test(f.getName())) files.push(f); }
+  files.sort(function (a, b) { return a.getName() < b.getName() ? -1 : 1; });
+  const notes = {}; let summary = null;
+  files.forEach(function (f) {
+    try {
+      const c = JSON.parse(f.getBlob().getDataAsString() || '{}');
+      Object.keys(c.notes || {}).forEach(function (k) { notes[k] = c.notes[k]; });
+      if (c.summary) summary = c.summary;
+    } catch (e) {}
+  });
+  (d.run.logs || []).forEach(function (l) {
+    const n = notes[l.id] || (l.sid && notes[l.sid]);
+    if (n && n.text && n.text !== l.coach) { l.coach = n.text; l.coachDate = n.date || ''; l.updatedAt = new Date().toISOString(); }
+  });
+  if (summary && (!d.run.coach || d.run.coach.date !== summary.date || d.run.coach.text !== summary.text)) d.run.coach = summary;
 }
 
 // Busca carreras nuevas en Garmin y las añade al cuaderno. Se ejecuta sola cada 3 horas.
@@ -355,12 +470,20 @@ function garminSync() {
         if (!a.activityId || have[id] || deleted['g' + id] || !(a.distance > 0)) return;
         const run = garminToRun_(a);
         guessSession_(run, d);
+        addFitDetail_(run, d);
         d.run.logs.push(run); have[id] = true; added++;
+      });
+      let n = 0;   // completa con tramos y zonas las carreras del Garmin que aún no los tienen
+      d.run.logs.forEach(function (l) {
+        if (!l.fromGarmin || deleted[l.id]) return;
+        if (!l.sid) { guessSession_(l, d); if (l.sid) l.updatedAt = new Date().toISOString(); }
+        if (l.fit !== GARMIN_VERSION && n < 6) { n++; addFitDetail_(l, d); }
       });
       d.run.garmin = { last: new Date().toISOString(), added: added, error: '' };
     } catch (e) {
       d.run.garmin = { last: new Date().toISOString(), added: 0, error: String(e.message || e) };
     }
+    try { applyCoach_(d); } catch (e) {}
     f.setContent(JSON.stringify(d));   // updatedAt no cambia: la app fusiona las carreras por id
     res = d.run.garmin;
   } finally {
@@ -404,8 +527,16 @@ function migrate(d){
   const DEFCOL=['#1a3fd6','#7f6000','#c400c4','#0a8a6a','#d35400'];d.gymColors=d.gymColors||{};d.gyms.forEach((g,i)=>{if(!d.gymColors[g])d.gymColors[g]=DEFCOL[i%DEFCOL.length]});
   d.sessions.forEach(s=>s.exercises.forEach(e=>{if(!e.notes||typeof e.notes!=='object'){const sd=seedDef(e.id);e.notes=(sd&&sd.notes&&(sd.setup||'')===(e.setup||''))?structuredClone(sd.notes):(e.setup?{common:e.setup}:{})}}));
   d.sessions.forEach(s=>s.exercises.forEach(e=>{if(!Array.isArray(e.warm))e.warm=parseWarm(e.warmupWeights,d.gyms);normWarm(e)}));
-  if(!d.run||!Array.isArray(d.run.sessions)){const keep=(d.run&&d.run.logs)||[],gs=d.run&&d.run.garmin;d.run=structuredClone(RUN_SEED);keep.forEach(l=>{if(!d.run.logs.some(x=>x.id===l.id))d.run.logs.push(l)});if(gs)d.run.garmin=gs}d.run.logs=d.run.logs||[];d.run.zones=d.run.zones||structuredClone(RUN_SEED.zones);
+  if(!d.run||!Array.isArray(d.run.sessions)){const keep=(d.run&&d.run.logs)||[],gs=d.run&&d.run.garmin;d.run=structuredClone(RUN_SEED);keep.forEach(l=>{if(!d.run.logs.some(x=>x.id===l.id))d.run.logs.push(l)});if(gs)d.run.garmin=gs}d.run.logs=d.run.logs||[];d.run.zones=d.run.zones||structuredClone(RUN_SEED.zones);runFixLogs(d.run);
   return d;
+}
+function runFixLogs(r){
+  const st=new Date((r.start||'2026-09-08')+'T12:00');
+  const done=new Set(r.logs.map(l=>l.sid).filter(Boolean));
+  r.logs.forEach(l=>{
+    if(l.week==null&&l.date)l.week=Math.floor((new Date(l.date+'T12:00')-st)/(7*864e5))+1;
+    if(!l.sid&&l.name){const m=String(l.name).match(/SEM\s*(\d+)\s*[-_ ]?\s*([A-C])\b/i);if(m){const id=m[1]+'-'+m[2].toUpperCase();if(r.sessions.some(s=>s.id===id)&&!done.has(id)){l.sid=id;l.auto=true;l.week=+m[1];done.add(id)}}}
+  });
 }
 /* Pesos de calentamiento / feeder: filas (Calent, Feed1...) x gimnasios */
 function parseWarm(txt,gyms){
@@ -515,6 +646,7 @@ function mergeData(a,b){ // a = local, b = nube
   [...((older.run||{}).logs||[]),...((newer.run||{}).logs||[])].forEach(l=>{const p=rm.get(l.id);if(!p||(l.updatedAt||'')>=(p.updatedAt||''))rm.set(l.id,l)});
   if(out.run)out.run.logs=[...rm.values()].filter(l=>!del.has(l.id)).map(l=>structuredClone(l));
   const ga=(a.run||{}).garmin,gb=(b.run||{}).garmin;if(out.run&&(ga||gb))out.run.garmin=structuredClone((ga&&gb)?((ga.last||'')>=(gb.last||'')?ga:gb):(ga||gb));
+  const ca=(a.run||{}).coach,cb=(b.run||{}).coach;if(out.run&&(ca||cb))out.run.coach=structuredClone((ca&&cb)?((ca.date||'')>=(cb.date||'')?ca:cb):(ca||cb));
   out.deleted=[...del];out.draft=a.draft||null;
   return out;
 }
@@ -1107,7 +1239,7 @@ function runZone(hr){if(!hr)return '';const z=(S.run.zones||[]).find(z=>hr>=z[1]
 function zoneTxt(){return (S.run.zones||[]).filter(z=>z[0]!=='Z1'&&z[0]!=='Z5').map(z=>z[0]+' '+z[1]+'–'+z[2]).join(' · ')}
 function runTitle(l){const s=runSes(l.sid);return (l.fromGarmin?'⌚ ':'')+(s?('Sem. '+s.week+' · '+s.label+(s.type?' · '+s.type:'')):(l.fromGarmin?'Carrera del Garmin sin asignar':'Carrera libre'))}
 function runWhen(l){return l.date?fmtDate(l.date):('Semana '+l.week+(runWeekDates(l.week)?' ('+runWeekDates(l.week)+')':''))}
-function runSummary(l){return `${String(l.km).replace('.',',')} km · ${fmtDur(l.secs)} · ${fmtPace(runPace(l))}/km${l.hr?' · '+l.hr+' ppm':''}`}
+function runSummary(l){return `${l.coach?'💬 ':''}${String(l.km).replace('.',',')} km · ${fmtDur(l.secs)} · ${fmtPace(runPace(l))}/km${l.hr?' · '+l.hr+' ppm':''}`}
 
 let RP={metric:'pace'};
 V.carrera=()=>{
@@ -1123,6 +1255,7 @@ V.carrera=()=>{
       <div>${l?`<button class="btn sm" onclick="showRun('${l.id}')">Ver</button>`:`<button class="btn sm${pri?' primary':''}" onclick="runForm('${s.id}')">Apuntar</button>`}</div></div>`};
   return `<div class="spread"><div><h1>Carrera</h1><p class="sub">${esc(S.run.race||'')}${S.run.raceDate?' · '+fmtDate(S.run.raceDate):''}${left!=null&&left>=0?` · <b>faltan ${left} días</b>`:''}</p></div>
     <button class="btn primary" onclick="runForm('')">+ Apuntar carrera</button></div>
+  ${S.run.coach&&S.run.coach.text?`<div class="card coach" style="margin:0 0 14px"><div class="small" style="font-weight:600;margin-bottom:4px">💬 Tu entrenador${S.run.coach.date?' · '+fmtDate(S.run.coach.date):''}</div><div style="white-space:pre-wrap">${esc(S.run.coach.text)}</div></div>`:''}
   ${gerr?`<div class="banner"><span>⌚ Garmin: ${esc(gerr)}</span><button class="btn sm" onclick="go('datos')">Revisar</button></div>`:''}
   <div class="grid g3" style="margin-bottom:14px">
     <div class="card"><div class="muted small">Semana del plan</div><div class="stat">${W} <span class="small muted" style="font-weight:400">de ${N}</span></div><div class="bar" style="margin-top:8px"><i style="width:${Math.round(W/N*100)}%"></i></div></div>
@@ -1181,7 +1314,7 @@ function drawRunForm(){
    <details ${d.laps.length?'open':''}><summary>Tramos / series (opcional)</summary>
     <p class="small muted">Una fila por tramo, como en tu hoja de detalle. Si dejas vacíos el tiempo y los km de arriba, se calculan con los tramos.</p>
     <div style="overflow-x:auto"><table class="warm-t"><thead><tr><th>Tipo</th><th>Min</th><th>Km</th><th>Ritmo</th><th>FC</th><th>FC máx</th><th></th></tr></thead><tbody>
-    ${d.laps.map((p,i)=>`<tr><td><select style="min-width:90px" onchange="RD.laps[${i}].kind=this.value"><option value="run" ${p.kind!=='rec'?'selected':''}>Carrera</option><option value="rec" ${p.kind==='rec'?'selected':''}>Recuperación</option></select></td>
+    ${d.laps.map((p,i)=>`<tr><td><select style="min-width:90px" onchange="RD.laps[${i}].kind=this.value">${Object.entries(LAPK).map(([k,v])=>`<option value="${k}" ${(p.kind||'run')===k?'selected':''}>${v}</option>`).join('')}</select></td>
       <td><input type="text" inputmode="decimal" style="width:58px" value="${p.min??''}" onchange="RD.laps[${i}].min=parseFloat(this.value.replace(',','.'))||null"></td>
       <td><input type="text" inputmode="decimal" style="width:58px" value="${p.km??''}" onchange="RD.laps[${i}].km=parseFloat(this.value.replace(',','.'))||null"></td>
       <td><input type="text" inputmode="decimal" style="width:62px" placeholder="6:10" value="${p.pace?fmtPace(p.pace):''}" onchange="RD.laps[${i}].pace=lapPace(this.value)"></td>
@@ -1225,9 +1358,27 @@ function showRun(id){
     <div class="card"><div class="muted small">Ritmo</div><div class="stat" style="font-size:22px">${fmtPace(runPace(l))}</div></div>
     <div class="card"><div class="muted small">FC media</div><div class="stat" style="font-size:22px">${l.hr||'—'}</div><div class="small muted">${runZone(l.hr)}</div></div>
    </div>
-   ${l.notes?`<div class="hint">${esc(l.notes)}</div>`:''}
-   ${l.laps&&l.laps.length?`<h3 style="margin-top:14px">Tramos</h3><table><thead><tr><th>#</th><th>Min</th><th>Km</th><th>Ritmo</th><th>FC</th><th>Máx</th></tr></thead><tbody>${l.laps.map((p,i)=>`<tr${p.kind==='rec'?' class="muted"':''}><td>${p.kind==='rec'?'rec.':i+1}</td><td>${p.min??''}</td><td>${p.km!=null?String(p.km).replace('.',','):''}</td><td>${fmtPace(p.pace)}</td><td>${p.hr??''} <span class="small muted">${runZone(p.hr)}</span></td><td>${p.hrMax??''}</td></tr>`).join('')}</tbody></table>`:''}
+   ${l.notes?`<div class="hint">📝 ${esc(l.notes)}</div>`:''}
+   ${l.coach?`<div class="coach"><div class="small" style="font-weight:600;margin-bottom:4px">💬 Tu entrenador${l.coachDate?' · '+fmtDate(l.coachDate):''}</div><div style="white-space:pre-wrap">${esc(l.coach)}</div></div>`:''}
+   ${zoneBar(l.zoneSecs)}
+   ${lapsTable(l)}
    <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn danger" onclick="delRun('${l.id}')">Borrar</button><button class="btn" onclick="runForm('${l.sid}','${l.id}')">Editar</button></div>`);
+}
+
+const LAPK={warm:'Calentamiento',run:'Carrera',rec:'Recuperación',cool:'Enfriamiento'};
+const ZCOL=['#9aa5b1','#2f9e6b','#e0a21e','#e0661e','#c0392b'];
+function zoneBar(z){
+  if(!z||!z.reduce((a,b)=>a+b,0))return '';const T=z.reduce((a,b)=>a+b,0);const Z=S.run.zones||[];
+  return `<h3 style="margin-top:14px">Tiempo en cada zona</h3><div style="display:flex;height:14px;border-radius:99px;overflow:hidden;background:var(--surface2)">${z.map((v,i)=>v?`<i title="${Z[i]?Z[i][0]:''}" style="width:${v/T*100}%;background:${ZCOL[i]}"></i>`:'').join('')}</div>
+   <div class="legend" style="margin-top:6px">${z.map((v,i)=>`<span><i class="dotc" style="background:${ZCOL[i]}"></i>${Z[i]?Z[i][0]:'Z'+(i+1)} ${fmtDur(v)} (${Math.round(v/T*100)}%)</span>`).join('')}</div>`;
+}
+function lapsTable(l){
+  if(!l.laps||!l.laps.length)return '';
+  let cum=0;const Z=S.run.zones||[];
+  const rows=l.laps.map((p,i)=>{const sec=p.secs??(p.min!=null?Math.round(p.min*60):null);if(sec)cum=p.cum??(cum+sec);
+    const zt=p.zones&&p.zones.reduce((a,b)=>a+b,0)?p.zones.map((v,j)=>v>=5?`<span style="color:${ZCOL[j]};font-weight:600">${Z[j]?Z[j][0]:''}</span>&nbsp;${fmtDur(v)}`:'').filter(Boolean).join('<br>'):(p.hr?runZone(p.hr):'');
+    return `<tr${p.kind==='rec'?' class="muted"':''}><td>${i+1}</td><td>${LAPK[p.kind]||'Carrera'}</td><td>${sec?fmtDur(sec):''}</td><td class="muted">${sec?fmtDur(cum):''}</td><td>${p.km!=null?String(p.km).replace('.',','):''}</td><td>${fmtPace(p.pace)}</td><td>${p.hr??''}</td><td>${p.hrMax??''}</td><td class="small" style="white-space:nowrap">${zt}</td></tr>`}).join('');
+  return `<h3 style="margin-top:14px">Tramos</h3><div style="overflow-x:auto;margin:0 -4px"><table class="laps"><thead><tr><th>#</th><th>Tipo</th><th>Tiempo</th><th>Acum.</th><th>Km</th><th>Ritmo</th><th>FC</th><th>Máx</th><th>Zonas</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 function delRun(id){if(!confirm('¿Borrar esta carrera?'))return;S.run.logs=S.run.logs.filter(l=>l.id!==id);S.deleted.push(id);save();closeModal();render()}
 
@@ -1284,7 +1435,7 @@ const GG={state:'',busy:false,
     if(!GSync.on||this.busy)return;this.busy=true;
     try{const u=GSync.cfg.url+(GSync.cfg.url.includes('?')?'&':'?')+'token='+encodeURIComponent(GSync.cfg.token)+'&info=1&t='+Date.now();
       const d=await (await fetch(u,{redirect:'follow',cache:'no-store'})).json();
-      this.state=d&&d.garmin?(d.hasKey?'ready':'nokey'):'old';
+      this.state=d&&d.garmin&&(d.version||1)>=2?(d.hasKey?'ready':'nokey'):'old';
     }catch(e){this.state='error'}
     this.busy=false;if(view==='datos'&&!isTyping())render();
   },
@@ -1309,7 +1460,7 @@ function garminCard(){
   const g=(S.run&&S.run.garmin)||{};
   let body;
   if(GG.state===''||GG.state==='error')body=`<p class="small muted">${GG.state==='error'?'No se pudo comprobar el script. ':''}Comprobando tu script de Google…</p><button class="btn sm" onclick="GG.check()">Comprobar</button>`;
-  else if(GG.state==='old')body=`<p class="small">Hay que actualizar tu script de Google una vez (unos 3 minutos, mejor en el ordenador):</p>
+  else if(GG.state==='old')body=`<p class="small">Hay una versión nueva de tu script de Google (trae los tramos, las zonas y el feedback del entrenador). Actualízalo una vez, unos 3 minutos y mejor en el ordenador:</p>
     <ol class="small" style="padding-left:20px;margin:8px 0 12px;line-height:1.6">
      <li>Copia el código nuevo: <button class="btn sm primary" onclick="showGasCode()">Ver y copiar código</button></li>
      <li>Abre tu hoja «Cuaderno de entrenamiento» → <b>Extensiones → Apps Script</b>. Borra todo, pega el código nuevo y guarda (💾).</li>
