@@ -423,17 +423,26 @@ function addFitDetail_(run, d) {
   } catch (e) { run.fitError = String(e.message || e); return false; }
 }
 
-// Feedback del entrenador: lo escribe Claude en el archivo «cuaderno-entrenador.json» de tu Drive
+// Feedback del entrenador: Claude deja un archivo .json por análisis en la carpeta «Cuaderno entrenador» de tu Drive
 function applyCoach_(d) {
-  const it = DriveApp.getFilesByName('cuaderno-entrenador.json');
-  if (!it.hasNext()) return;
-  const c = JSON.parse(it.next().getBlob().getDataAsString() || '{}');
-  const notes = c.notes || {};
+  const fit = DriveApp.getFoldersByName('Cuaderno entrenador');
+  if (!fit.hasNext()) return;
+  const files = [], it = fit.next().getFiles();
+  while (it.hasNext()) { const f = it.next(); if (/\.json$/i.test(f.getName())) files.push(f); }
+  files.sort(function (a, b) { return a.getName() < b.getName() ? -1 : 1; });
+  const notes = {}; let summary = null;
+  files.forEach(function (f) {
+    try {
+      const c = JSON.parse(f.getBlob().getDataAsString() || '{}');
+      Object.keys(c.notes || {}).forEach(function (k) { notes[k] = c.notes[k]; });
+      if (c.summary) summary = c.summary;
+    } catch (e) {}
+  });
   (d.run.logs || []).forEach(function (l) {
     const n = notes[l.id] || (l.sid && notes[l.sid]);
     if (n && n.text && n.text !== l.coach) { l.coach = n.text; l.coachDate = n.date || ''; l.updatedAt = new Date().toISOString(); }
   });
-  if (c.summary && (!d.run.coach || d.run.coach.date !== c.summary.date)) d.run.coach = c.summary;
+  if (summary && (!d.run.coach || d.run.coach.date !== summary.date || d.run.coach.text !== summary.text)) d.run.coach = summary;
 }
 
 // Busca carreras nuevas en Garmin y las añade al cuaderno. Se ejecuta sola cada 3 horas.
