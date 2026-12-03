@@ -127,7 +127,8 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
 .legend span{display:flex;gap:5px;align-items:center}
 .legend .dotc{width:10px;height:10px;border-width:0}
 /* modal */
-.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:flex-start;justify-content:center;padding:5vh 12px;z-index:40;overflow:auto}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:flex-start;justify-content:center;padding:5vh 12px;z-index:60;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+html.modal-open,html.modal-open body{overflow:hidden}
 .modal{background:var(--surface);border-radius:14px;width:min(640px,100%);padding:20px;border:1px solid var(--line)}
 .banner{background:var(--warn-bg);color:var(--warn);border-radius:10px;padding:10px 14px;margin-bottom:16px;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:10px;font-size:14px;z-index:50;opacity:0;transition:.2s;pointer-events:none}
@@ -162,8 +163,8 @@ table.laps th,table.laps td{padding:5px 6px;font-size:13px;white-space:nowrap}
   .warm .spread,.notes .spread{flex-wrap:nowrap}
   .warm .spread .btn,.notes .spread .btn{padding:4px 6px;font-size:12px;white-space:nowrap}
   .grid.g3,.grid.g2{grid-template-columns:minmax(0,1fr)}
-  .modal-bg{padding:0;align-items:stretch}
-  .modal{border-radius:0;min-height:100%;padding:16px 14px calc(24px + env(safe-area-inset-bottom))}
+  .modal-bg{padding:0;display:block;background:var(--surface)}
+  .modal{border-radius:0;border:0;min-height:100%;width:100%;padding:calc(16px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom))}
   .warm-t{display:block;overflow-x:auto}
   .rt thead{display:none}
   .rt tr{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;padding:8px 0;border-bottom:1px solid var(--line)}
@@ -799,7 +800,7 @@ function beep(){if(!S.settings.sound)return;try{const c=new (window.AudioContext
 const VIEWS=[['inicio','Inicio','⌂'],['entrenar','Entrenar','▶'],['carrera','Carrera','»'],['historial','Historial','☰'],['progreso','Progreso','↗'],['rutina','Rutina','✎'],['ejercicios','Ejercicios','◎'],['datos','Datos','⇅']];
 if(location.hash.startsWith('#sync=')){const ok=GSync.fromLink(location.hash);history.replaceState(null,'',location.pathname+location.search+'#inicio');setTimeout(()=>toast(ok?'Sincronización con Google Drive activada ✓':'Enlace de sincronización no válido'),300)}
 let view=location.hash.slice(1)||'inicio';
-window.addEventListener('hashchange',()=>{closeModal();if(location.hash.startsWith('#sync=')){const ok=GSync.fromLink(location.hash);history.replaceState(null,'',location.pathname+location.search+'#inicio');toast(ok?'Sincronización con Google Drive activada ✓':'Enlace de sincronización no válido');if(ok)GSync.sync()}view=location.hash.slice(1)||'inicio';render()});
+window.addEventListener('hashchange',()=>{modalHist=false;closeModal();if(location.hash.startsWith('#sync=')){const ok=GSync.fromLink(location.hash);history.replaceState(null,'',location.pathname+location.search+'#inicio');toast(ok?'Sincronización con Google Drive activada ✓':'Enlace de sincronización no válido');if(ok)GSync.sync()}view=location.hash.slice(1)||'inicio';render()});
 function go(v){location.hash=v}
 function renderNav(){
   let sync;
@@ -987,8 +988,17 @@ function showLog(id){
    <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn danger" onclick="delLog('${l.id}')">Borrar</button><button class="btn" onclick="closeModal();startSession('${l.sessionId}','${l.id}')">Editar</button></div>`);
 }
 function delLog(id){if(!confirm('¿Borrar este entreno?'))return;S.logs=S.logs.filter(l=>l.id!==id);S.deleted.push(id);save();closeModal();render()}
-function modal(html){closeModal();const b=document.createElement('div');b.className='modal-bg';b.id='modal';b.innerHTML=`<div class="modal">${html}</div>`;b.onclick=e=>{if(e.target===b)closeModal()};document.body.appendChild(b)}
-function closeModal(){const m=$('#modal');if(m)m.remove()}
+var modalHist=false,modalSkip=false;
+function modal(html){const had=$('#modal');if(had)had.remove();const b=document.createElement('div');b.className='modal-bg';b.id='modal';b.innerHTML=`<div class="modal">${html}</div>`;b.onclick=e=>{if(e.target===b)closeModal()};document.body.appendChild(b);document.documentElement.classList.add('modal-open');if(!modalHist&&!modalSkip){try{history.pushState({modal:1},'');modalHist=true}catch(e){}}}
+function closeModal(){const m=$('#modal');if(m)m.remove();document.documentElement.classList.remove('modal-open');if(modalHist){modalHist=false;modalSkip=true;history.back()}}
+// Gesto/botón «atrás»: cierra la ventana abierta; si no hay ninguna, vuelve a la pestaña anterior
+window.addEventListener('popstate',()=>{if(modalSkip){modalSkip=false;if($('#modal')&&!modalHist){try{history.pushState({modal:1},'');modalHist=true}catch(e){}}return}if(modalHist){modalHist=false;closeModal()}});
+// En la app de la pantalla de inicio el iPhone no trae gesto de volver: deslizar desde el borde izquierdo
+(function(){const standalone=navigator.standalone||(window.matchMedia&&matchMedia('(display-mode: standalone)').matches);if(!standalone)return;
+ let sx=null,sy=0;
+ document.addEventListener('touchstart',e=>{const t=e.touches[0];sx=(e.touches.length===1&&t.clientX<30)?t.clientX:null;sy=t.clientY},{passive:true});
+ document.addEventListener('touchend',e=>{if(sx===null)return;const t=e.changedTouches[0],dx=t.clientX-sx,dy=Math.abs(t.clientY-sy);sx=null;if(dx>70&&dy<80){if($('#modal'))closeModal();else history.back()}},{passive:true});
+})();
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
 
 /* ===================== PROGRESO ===================== */
