@@ -210,6 +210,7 @@ function json_(obj) {
 // La app lee los datos
 function doGet(e) {
   if (!e || !e.parameter || e.parameter.token !== TOKEN) return json_({ error: 'token' });
+  if (e.parameter.info) return json_({ garmin: true, hasKey: !!PropertiesService.getScriptProperties().getProperty('GARMIN_KEY') });
   const txt = getFile_().getBlob().getDataAsString();
   return ContentService.createTextOutput(txt || '{}').setMimeType(ContentService.MimeType.JSON);
 }
@@ -219,6 +220,14 @@ function doPost(e) {
   let body;
   try { body = JSON.parse(e.postData.contents); } catch (err) { return json_({ error: 'json' }); }
   if (body.token !== TOKEN) return json_({ error: 'token' });
+  if (body.action === 'garminKey') {
+    PropertiesService.getScriptProperties().setProperty('GARMIN_KEY', String(body.key || '').trim());
+    CacheService.getScriptCache().remove('GARMIN_TOKEN');
+    try { garminToken_(true); } catch (err) { PropertiesService.getScriptProperties().deleteProperty('GARMIN_KEY'); return json_({ error: err.message }); }
+    return json_(garminSync());
+  }
+  if (body.action === 'garminSync') return json_(garminSync());
+  if (!body.data) return json_({ error: 'data' });
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -255,6 +264,120 @@ function writeSheet_(d) {
   sh.getRange(1, 1, 1, rows[0].length).setFontWeight('bold');
 }
 
+/* ===================== Garmin (carreras automáticas) ===================== */
+// Tu clave personal de Garmin se guarda aquí, en tu script, nunca en la app.
+const GARMIN_API = 'https://personal.connectapi.garmin.com';
+const GARMIN_DESDE = '2026-11-24';      // no trae carreras anteriores (ya estaban en tu hoja)
+
+function garminToken_(force) {
+  const cache = CacheService.getScriptCache();
+  if (!force) { const t = cache.get('GARMIN_TOKEN'); if (t) return t; }
+  const key = PropertiesService.getScriptProperties().getProperty('GARMIN_KEY');
+  if (!key) throw new Error('Falta la clave de Garmin');
+  const r = UrlFetchApp.fetch(GARMIN_API + '/personalapitoken-service/personal-api/personal-api-key/token', {
+    method: 'post', headers: { Accept: '*/*', Authorization: 'ApiKey ' + key }, muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error('Garmin no acepta la clave (' + r.getResponseCode() + '). ¿Ha caducado?');
+  const t = r.getContentText().trim();
+  cache.put('GARMIN_TOKEN', t, 6 * 3600);   // el token dura 24 h; lo renovamos antes
+  return t;
+}
+
+function garminGet_(path, params) {
+  const q = params ? '?' + Object.keys(params).map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&') : '';
+  for (let i = 0; i < 2; i++) {
+    const r = UrlFetchApp.fetch(GARMIN_API + path + q, { headers: { Accept: 'application/json', Authorization: 'Bearer ' + garminToken_(i > 0) }, muteHttpExceptions: true });
+    if (r.getResponseCode() === 401 && i === 0) continue;
+    if (r.getResponseCode() !== 200) throw new Error('Garmin respondió ' + r.getResponseCode() + ' en ' + path);
+    const txt = r.getContentText();
+    return txt ? JSON.parse(txt) : null;
+  }
+}
+
+function isoDay_(d) { return Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd'); }
+
+// Convierte una actividad de Garmin en una carrera del cuaderno
+function garminToRun_(a) {
+  const km = Math.round((a.distance || 0) / 10) / 100;
+  const secs = Math.round(a.duration || 0);
+  const run = {
+    id: 'g' + a.activityId, garminId: String(a.activityId), sid: '', auto: false,
+    date: String(a.startTimeLocal || '').slice(0, 10), secs: secs, km: km,
+    hr: a.averageHR ? Math.round(a.averageHR) : null, hrMax: a.maxHR ? Math.round(a.maxHR) : null,
+    pace: km ? Math.round(secs / km) : null, notes: '', laps: [], name: a.activityName || '',
+    fromGarmin: true, updatedAt: new Date().toISOString()
+  };
+  try {
+    const sp = garminGet_('/activity-service/activity/' + a.activityId + '/splits');
+    const laps = (sp && sp.lapDTOs) || [];
+    if (laps.length > 1) run.laps = laps.map(function (l) {
+      const lkm = Math.round((l.distance || 0) / 10) / 100;
+      return { kind: (l.intensityType === 'RECOVERY' || l.intensityType === 'REST') ? 'rec' : 'run',
+        min: Math.round((l.duration || 0) / 6) / 10, km: lkm, pace: lkm ? Math.round((l.duration || 0) / lkm) : null,
+        hr: l.averageHR ? Math.round(l.averageHR) : null, hrMax: l.maxHR ? Math.round(l.maxHR) : null };
+    });
+  } catch (e) {}
+  return run;
+}
+
+// Elige la sesión del plan de esa semana que aún no está hecha (la puedes cambiar en la app)
+function guessSession_(run, d) {
+  const r = d.run || {}; if (!r.start || !r.sessions || !run.date) return;
+  const week = Math.floor((new Date(run.date + 'T12:00:00') - new Date(r.start + 'T12:00:00')) / (7 * 864e5)) + 1;
+  run.week = week;
+  const done = {}; (r.logs || []).forEach(function (l) { if (l.sid) done[l.sid] = true; });
+  const s = r.sessions.filter(function (s) { return s.week === week && !done[s.id]; })
+    .sort(function (a, b) { return (a.optional ? 1 : 0) - (b.optional ? 1 : 0) || String(a.label).localeCompare(String(b.label)); })[0];
+  if (s) { run.sid = s.id; run.auto = true; }
+}
+
+// Busca carreras nuevas en Garmin y las añade al cuaderno. Se ejecuta sola cada 3 horas.
+function garminSync() {
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('GARMIN_KEY')) return { added: 0, error: 'Falta la clave de Garmin' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  let res;
+  try {
+    const f = getFile_();
+    const d = JSON.parse(f.getBlob().getDataAsString() || '{}');
+    d.run = d.run || {}; d.run.logs = d.run.logs || [];
+    const have = {}; d.run.logs.forEach(function (l) { if (l.garminId) have[l.garminId] = true; });
+    const deleted = {}; (d.deleted || []).forEach(function (id) { deleted[id] = true; });
+    const from = new Date(); from.setDate(from.getDate() - 21);
+    const start = isoDay_(from) < GARMIN_DESDE ? GARMIN_DESDE : isoDay_(from);
+    let added = 0;
+    try {
+      const list = garminGet_('/activitylist-service/activities/search/activities',
+        { start: 0, limit: 50, startDate: start, endDate: isoDay_(new Date()), activityType: 'running' }) || [];
+      list.sort(function (a, b) { return String(a.startTimeLocal).localeCompare(String(b.startTimeLocal)); });
+      list.forEach(function (a) {
+        const id = String(a.activityId);
+        if (!a.activityId || have[id] || deleted['g' + id] || !(a.distance > 0)) return;
+        const run = garminToRun_(a);
+        guessSession_(run, d);
+        d.run.logs.push(run); have[id] = true; added++;
+      });
+      d.run.garmin = { last: new Date().toISOString(), added: added, error: '' };
+    } catch (e) {
+      d.run.garmin = { last: new Date().toISOString(), added: 0, error: String(e.message || e) };
+    }
+    f.setContent(JSON.stringify(d));   // updatedAt no cambia: la app fusiona las carreras por id
+    res = d.run.garmin;
+  } finally {
+    lock.releaseLock();
+  }
+  return res;
+}
+
+// Ejecútala una vez (▶ Ejecutar) para dar permisos y que Garmin se revise solo cada 3 horas
+function activarGarmin() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'garminSync') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('garminSync').timeBased().everyHours(3).create();
+  UrlFetchApp.fetch('https://personal.connectapi.garmin.com', { muteHttpExceptions: true });
+  getFile_();
+  Logger.log('Listo: Garmin se revisará cada 3 horas. Ahora pega tu clave de Garmin en la app (pestaña Datos).');
+}
+
 // Ejecútala una vez (botón ▶ Ejecutar) para dar permisos a Google Drive
 function autorizar() {
   getFile_();
@@ -281,7 +404,7 @@ function migrate(d){
   const DEFCOL=['#1a3fd6','#7f6000','#c400c4','#0a8a6a','#d35400'];d.gymColors=d.gymColors||{};d.gyms.forEach((g,i)=>{if(!d.gymColors[g])d.gymColors[g]=DEFCOL[i%DEFCOL.length]});
   d.sessions.forEach(s=>s.exercises.forEach(e=>{if(!e.notes||typeof e.notes!=='object'){const sd=seedDef(e.id);e.notes=(sd&&sd.notes&&(sd.setup||'')===(e.setup||''))?structuredClone(sd.notes):(e.setup?{common:e.setup}:{})}}));
   d.sessions.forEach(s=>s.exercises.forEach(e=>{if(!Array.isArray(e.warm))e.warm=parseWarm(e.warmupWeights,d.gyms);normWarm(e)}));
-  if(!d.run||!Array.isArray(d.run.sessions))d.run=structuredClone(RUN_SEED);d.run.logs=d.run.logs||[];d.run.zones=d.run.zones||structuredClone(RUN_SEED.zones);
+  if(!d.run||!Array.isArray(d.run.sessions)){const keep=(d.run&&d.run.logs)||[],gs=d.run&&d.run.garmin;d.run=structuredClone(RUN_SEED);keep.forEach(l=>{if(!d.run.logs.some(x=>x.id===l.id))d.run.logs.push(l)});if(gs)d.run.garmin=gs}d.run.logs=d.run.logs||[];d.run.zones=d.run.zones||structuredClone(RUN_SEED.zones);
   return d;
 }
 /* Pesos de calentamiento / feeder: filas (Calent, Feed1...) x gimnasios */
@@ -391,6 +514,7 @@ function mergeData(a,b){ // a = local, b = nube
   const rm=new Map();
   [...((older.run||{}).logs||[]),...((newer.run||{}).logs||[])].forEach(l=>{const p=rm.get(l.id);if(!p||(l.updatedAt||'')>=(p.updatedAt||''))rm.set(l.id,l)});
   if(out.run)out.run.logs=[...rm.values()].filter(l=>!del.has(l.id)).map(l=>structuredClone(l));
+  const ga=(a.run||{}).garmin,gb=(b.run||{}).garmin;if(out.run&&(ga||gb))out.run.garmin=structuredClone((ga&&gb)?((ga.last||'')>=(gb.last||'')?ga:gb):(ga||gb));
   out.deleted=[...del];out.draft=a.draft||null;
   return out;
 }
@@ -934,6 +1058,7 @@ V.datos=()=>{
     <div class="row"><input type="text" id="gsurl" style="flex:1;min-width:220px" placeholder="https://script.google.com/macros/s/…/exec"><button class="btn primary" onclick="GSync.connect(document.getElementById('gsurl').value)">Conectar</button></div>
     <p class="small muted" style="margin-top:10px">¿Ya lo configuraste en otro dispositivo? Abre aquí el enlace que te enviaste, o pégalo en la casilla de arriba.</p>`}
   </div>
+  ${garminCard()}
   <div class="grid g2">
    <div class="card"><h2>Archivo de datos</h2>
     ${!FileSync.supported?`<p class="small">Tu navegador no permite escribir directamente en un archivo (eso funciona en <b>Chrome</b> o <b>Edge</b> de escritorio). Usa <b>Exportar copia</b> y guárdala en tu carpeta de iCloud Drive o Google Drive; para recuperarla, <b>Importar copia</b>.</p>`:
@@ -980,7 +1105,7 @@ function parseDur(t){t=String(t??'').trim().replace(/[’'´]/g,':').replace(/[^
 function runPace(l){return l.pace||(l.secs&&l.km?l.secs/l.km:null)}
 function runZone(hr){if(!hr)return '';const z=(S.run.zones||[]).find(z=>hr>=z[1]&&hr<=z[2]);return z?z[0]:''}
 function zoneTxt(){return (S.run.zones||[]).filter(z=>z[0]!=='Z1'&&z[0]!=='Z5').map(z=>z[0]+' '+z[1]+'–'+z[2]).join(' · ')}
-function runTitle(l){const s=runSes(l.sid);return s?('Sem. '+s.week+' · '+s.label+(s.type?' · '+s.type:'')):'Carrera libre'}
+function runTitle(l){const s=runSes(l.sid);return (l.fromGarmin?'⌚ ':'')+(s?('Sem. '+s.week+' · '+s.label+(s.type?' · '+s.type:'')):(l.fromGarmin?'Carrera del Garmin sin asignar':'Carrera libre'))}
 function runWhen(l){return l.date?fmtDate(l.date):('Semana '+l.week+(runWeekDates(l.week)?' ('+runWeekDates(l.week)+')':''))}
 function runSummary(l){return `${String(l.km).replace('.',',')} km · ${fmtDur(l.secs)} · ${fmtPace(runPace(l))}/km${l.hr?' · '+l.hr+' ppm':''}`}
 
@@ -992,18 +1117,20 @@ V.carrera=()=>{
   const next=S.run.sessions.filter(s=>s.week===W+1);
   const last4=L.slice(-4),first4=L.slice(0,4);
   const avg=a=>a.length?a.reduce((x,l)=>x+(runPace(l)||0),0)/a.length:null;
+  const loose=L.filter(l=>!l.sid&&l.fromGarmin&&l.week>=W-1);const gerr=S.run.garmin&&S.run.garmin.error;
   const sesCard=(s,pri=true)=>{const l=runLogFor(s.id);return `<div class="li"><div style="min-width:0"><b>${esc(s.label)}</b>${s.type?` <span class="tag">${esc(s.type)}</span>`:''}${s.optional?' <span class="tag">opcional</span>':''}
-      <div class="small" style="margin-top:2px">${esc(s.plan)}</div>${l?`<div class="small muted click" onclick="showRun('${l.id}')" style="margin-top:2px">✓ ${esc(runSummary(l))}</div>`:''}</div>
+      <div class="small" style="margin-top:2px">${esc(s.plan)}</div>${l?`<div class="small muted click" onclick="showRun('${l.id}')" style="margin-top:2px">✓ ${l.fromGarmin?'⌚ ':''}${esc(runSummary(l))}${l.auto?' · <i>asignada sola</i>':''}</div>`:''}</div>
       <div>${l?`<button class="btn sm" onclick="showRun('${l.id}')">Ver</button>`:`<button class="btn sm${pri?' primary':''}" onclick="runForm('${s.id}')">Apuntar</button>`}</div></div>`};
   return `<div class="spread"><div><h1>Carrera</h1><p class="sub">${esc(S.run.race||'')}${S.run.raceDate?' · '+fmtDate(S.run.raceDate):''}${left!=null&&left>=0?` · <b>faltan ${left} días</b>`:''}</p></div>
     <button class="btn primary" onclick="runForm('')">+ Apuntar carrera</button></div>
+  ${gerr?`<div class="banner"><span>⌚ Garmin: ${esc(gerr)}</span><button class="btn sm" onclick="go('datos')">Revisar</button></div>`:''}
   <div class="grid g3" style="margin-bottom:14px">
     <div class="card"><div class="muted small">Semana del plan</div><div class="stat">${W} <span class="small muted" style="font-weight:400">de ${N}</span></div><div class="bar" style="margin-top:8px"><i style="width:${Math.round(W/N*100)}%"></i></div></div>
     <div class="card"><div class="muted small">Carreras apuntadas</div><div class="stat">${L.length}</div><div class="small muted">${km.toLocaleString('es-ES',{maximumFractionDigits:1})} km en total</div></div>
     <div class="card"><div class="muted small">Ritmo medio (últimas 4)</div><div class="stat">${fmtPace(avg(last4))}<span class="small muted" style="font-weight:400">/km</span></div><div class="small muted">${L.length>4?'al principio: '+fmtPace(avg(first4))+'/km':''}</div></div>
   </div>
   <div class="grid g2" style="margin-bottom:14px">
-    <div class="card"><h2>Esta semana · ${W}${runWeekDates(W)?' <span class="small muted" style="font-weight:400">'+esc(runWeekDates(W))+'</span>':''}</h2><div class="list">${week.map(s=>sesCard(s)).join('')||'<p class="muted">No hay sesiones en el plan.</p>'}</div></div>
+    <div class="card"><h2>Esta semana · ${W}${runWeekDates(W)?' <span class="small muted" style="font-weight:400">'+esc(runWeekDates(W))+'</span>':''}</h2><div class="list">${week.map(s=>sesCard(s)).join('')||'<p class="muted">No hay sesiones en el plan.</p>'}${loose.map(l=>`<div class="li"><div><b>⌚ Carrera del Garmin</b> <span class="tag">sin asignar</span><div class="small muted">${esc(runWhen(l))} · ${esc(runSummary(l))}</div></div><button class="btn sm primary" onclick="runForm('','${l.id}')">Asignar</button></div>`).join('')}</div></div>
     ${next.length?`<div class="card"><h2>Semana que viene · ${W+1} <span class="small muted" style="font-weight:400">${esc(runWeekDates(W+1))}</span></h2><div class="list">${next.map(s=>sesCard(s,false)).join('')}</div></div>`:''}
   </div>
   <div class="card" style="margin-bottom:14px"><div class="spread"><h3 style="margin:0">${{pace:'Ritmo (min/km) · más arriba = más rápido',hr:'Pulso medio (ppm)',km:'Kilómetros por carrera'}[RP.metric]}</h3>
@@ -1082,7 +1209,7 @@ function saveRun(){
   const ex=d.sid&&S.run.logs.find(l=>l.sid===d.sid&&l.id!==d.id);
   if(ex&&!confirm('Esa sesión ya estaba apuntada. ¿Guardar igualmente otra carrera para la misma sesión?'))return;
   const s=runSes(d.sid);d.week=s?s.week:runWeekOf(d.date);
-  d.pace=Math.round(d.secs/d.km);d.updatedAt=new Date().toISOString();delete d.imported;
+  d.pace=Math.round(d.secs/d.km);d.updatedAt=new Date().toISOString();delete d.imported;delete d.auto;
   d.laps=d.laps.filter(p=>p.min||p.km||p.hr);
   if(!d.id){d.id=uid();S.run.logs.push(d)}else{const i=S.run.logs.findIndex(l=>l.id===d.id);if(i>=0)S.run.logs[i]=d;else S.run.logs.push(d)}
   save();closeModal();render();toast('Carrera guardada ✓');
@@ -1091,6 +1218,7 @@ function showRun(id){
   const l=S.run.logs.find(x=>x.id===id);if(!l)return;const s=runSes(l.sid);
   modal(`<div class="spread"><div><h2 style="margin:0">${esc(runTitle(l))}</h2><div class="small muted">${esc(runWhen(l))}</div></div><button class="btn sm ghost" onclick="closeModal()">✕</button></div>
    ${s?`<div class="hint">${esc(s.plan)}</div>`:''}
+   ${l.auto?`<p class="small muted" style="margin:8px 0 0">⌚ Venía del Garmin y la he asignado sola a esta sesión. Si no es, pulsa <b>Editar</b> y cambia la sesión.</p>`:''}
    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-top:12px">
     <div class="card"><div class="muted small">Km</div><div class="stat" style="font-size:22px">${String(l.km).replace('.',',')}</div></div>
     <div class="card"><div class="muted small">Tiempo</div><div class="stat" style="font-size:22px">${fmtDur(l.secs)}</div></div>
@@ -1148,6 +1276,61 @@ function runHomeCard(){
     <div class="list" style="margin-top:8px">${wk.map(s=>{const l=runLogFor(s.id);return `<div class="li"><div style="min-width:0"><b>${esc(s.label)}</b> <span class="small muted">${esc(s.type||'')}</span><div class="small">${esc(s.plan)}</div></div>${l?`<span class="tag acc click" onclick="showRun('${l.id}')">✓ ${fmtPace(runPace(l))}/km</span>`:`<button class="btn sm${s===nx?' primary':''}" onclick="runForm('${s.id}')">Apuntar</button>`}</div>`}).join('')}</div>
     <a href="#carrera" class="small">Ver plan y progreso →</a></div>`;
 }
+
+
+/* ---- Garmin (a través del script de Google) ---- */
+const GG={state:'',busy:false,
+  async check(){
+    if(!GSync.on||this.busy)return;this.busy=true;
+    try{const u=GSync.cfg.url+(GSync.cfg.url.includes('?')?'&':'?')+'token='+encodeURIComponent(GSync.cfg.token)+'&info=1&t='+Date.now();
+      const d=await (await fetch(u,{redirect:'follow',cache:'no-store'})).json();
+      this.state=d&&d.garmin?(d.hasKey?'ready':'nokey'):'old';
+    }catch(e){this.state='error'}
+    this.busy=false;if(view==='datos'&&!isTyping())render();
+  },
+  async call(action,extra){
+    const r=await fetch(GSync.cfg.url,{method:'POST',redirect:'follow',body:JSON.stringify(Object.assign({token:GSync.cfg.token,action},extra||{}))});
+    const d=await r.json();if(d&&d.error&&!d.last)throw new Error(d.error);return d;
+  },
+  async saveKey(){
+    const k=($('#gkey')||{}).value||'';if(k.trim().length<10)return toast('Pega la clave completa de Garmin');
+    toast('Comprobando la clave con Garmin…');
+    try{const d=await this.call('garminKey',{key:k.trim()});if(d.error)throw new Error(d.error);this.state='ready';toast(d.added?'¡Conectado! '+d.added+' carreras nuevas':'Garmin conectado ✓');await GSync.sync();render()}
+    catch(e){toast('No se pudo: '+e.message)}
+  },
+  async now(){
+    toast('Buscando carreras en Garmin…');
+    try{const d=await this.call('garminSync');if(d.error)throw new Error(d.error);toast(d.added?d.added+' carreras nuevas del Garmin ✓':'No hay carreras nuevas');await GSync.sync();render()}
+    catch(e){toast('Garmin: '+e.message)}
+  }
+};
+function garminCard(){
+  if(!GSync.on)return `<div class="card" style="margin-bottom:14px"><h2>⌚ Garmin</h2><p class="small muted">Para que tus carreras del Garmin lleguen solas, primero conecta Google Drive (arriba).</p></div>`;
+  const g=(S.run&&S.run.garmin)||{};
+  let body;
+  if(GG.state===''||GG.state==='error')body=`<p class="small muted">${GG.state==='error'?'No se pudo comprobar el script. ':''}Comprobando tu script de Google…</p><button class="btn sm" onclick="GG.check()">Comprobar</button>`;
+  else if(GG.state==='old')body=`<p class="small">Hay que actualizar tu script de Google una vez (unos 3 minutos, mejor en el ordenador):</p>
+    <ol class="small" style="padding-left:20px;margin:8px 0 12px;line-height:1.6">
+     <li>Copia el código nuevo: <button class="btn sm primary" onclick="showGasCode()">Ver y copiar código</button></li>
+     <li>Abre tu hoja «Cuaderno de entrenamiento» → <b>Extensiones → Apps Script</b>. Borra todo, pega el código nuevo y guarda (💾).</li>
+     <li>Arriba elige la función <b>activarGarmin</b> y pulsa <b>▶ Ejecutar</b>. Acepta los permisos nuevos (es para poder hablar con Garmin).</li>
+     <li><b>Implementar → Gestionar implementaciones</b> → lápiz ✎ → en «Versión» elige <b>Nueva versión</b> → <b>Implementar</b>. La URL no cambia.</li>
+     <li>Vuelve aquí y pulsa <button class="btn sm" onclick="GG.state='';GG.check()">Comprobar</button></li>
+    </ol>`;
+  else if(GG.state==='nokey')body=`<p class="small">Tu script ya está listo. Falta tu clave personal de Garmin:</p>
+    <ol class="small" style="padding-left:20px;margin:8px 0 12px;line-height:1.6">
+     <li>Entra en <a href="https://connect.garmin.com/app/settings/personalApiToken" target="_blank" rel="noopener">Garmin Connect → Clave de API personal</a> con tu cuenta.</li>
+     <li>Crea una clave nueva con caducidad de <b>1 año</b> y cópiala (solo se muestra una vez).</li>
+     <li>Pégala aquí. Se guarda en tu script de Google, no en la app:</li>
+    </ol>
+    <div class="row"><input type="text" id="gkey" autocomplete="off" style="flex:1;min-width:220px" placeholder="Clave de Garmin"><button class="btn primary" onclick="GG.saveKey()">Conectar Garmin</button></div>`;
+  else body=`<p>${g.last?`Última revisión: <b>${new Date(g.last).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</b>${g.error?'':' · '+(g.added?g.added+' carreras nuevas':'nada nuevo')}`:'Conectado. Aún no ha revisado.'}</p>
+    ${g.error?`<div class="banner" style="margin:8px 0"><span>${esc(g.error)}</span></div>`:''}
+    <p class="small muted">Se revisa solo cada 3 horas. Las carreras nuevas aparecen en la pestaña Carrera, ya asignadas a la sesión de esa semana que te faltaba (la puedes cambiar). La clave caduca al año: Garmin te avisa por email y solo hay que pegar una nueva.</p>
+    <div class="row"><button class="btn primary" onclick="GG.now()">Buscar ahora</button><button class="btn" onclick="GG.state='nokey';render()">Cambiar clave</button></div>`;
+  return `<div class="card" style="margin-bottom:14px"><h2>⌚ Garmin: carreras automáticas</h2>${body}</div>`;
+}
+AFTER.datos=()=>{if(GSync.on&&GG.state==='')GG.check()};
 
 /* ===================== Arranque ===================== */
 render();FileSync.init();
