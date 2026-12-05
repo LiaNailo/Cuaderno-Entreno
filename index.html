@@ -77,7 +77,7 @@ th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;le
 /* logger */
 .ex{margin-bottom:14px}
 .ex-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
-.ex-title{font-weight:650;font-size:16px}
+.ex-title{font-weight:700;font-size:19px;line-height:1.25}
 .sets{display:grid;grid-template-columns:44px 1fr 1fr 1fr;gap:6px 8px;align-items:center;margin-top:12px}
 .sets .h{font-size:12px;color:var(--muted)}
 .sets input{text-align:center;padding:8px 4px}
@@ -95,6 +95,16 @@ th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;le
 .hint{font-size:13px;background:var(--surface2);border-radius:8px;padding:8px 10px;margin-top:10px;white-space:pre-wrap}
 details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px}
 .reminder{color:var(--danger);font-weight:600;font-size:13px}
+.exnote{display:flex;align-items:center;gap:6px;margin-top:8px;max-width:420px}
+.exnote span{font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--muted);flex:none}
+.exnote input{flex:1;min-width:0;padding:4px 8px;border:1px dashed var(--line);border-radius:8px;background:transparent;font-size:14px;color:var(--text)}
+.exnote.has span{color:var(--danger)}
+.exnote.has input{color:var(--danger);font-weight:650;border-style:solid;border-color:color-mix(in srgb,var(--danger) 35%,var(--line))}
+.btn.tbtn{flex:none;min-height:44px;padding:9px 14px;font-size:17px;font-weight:650;font-variant-numeric:tabular-nums}
+.card.ex{transition:background-color .25s,border-color .25s}
+.card.ex.ex-done{background:color-mix(in srgb,#1f5130 10%,var(--surface));border-color:color-mix(in srgb,#2f6b40 35%,var(--line))}
+.card.ex.ex-done .ex-title::after{content:' ✓';color:var(--good);font-weight:700}
+@media (prefers-color-scheme:dark){.card.ex.ex-done{background:color-mix(in srgb,#2e7a46 15%,var(--surface));border-color:#2c4f35}}
 .timer{position:fixed;right:18px;bottom:18px;background:var(--text);color:var(--bg);border-radius:14px;padding:12px 16px;display:none;align-items:center;gap:12px;box-shadow:0 6px 24px rgba(0,0,0,.25);z-index:30}
 .timer.on{display:flex}
 .timer .t{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums;min-width:70px}
@@ -154,7 +164,7 @@ table.laps th,table.laps td{padding:5px 6px;font-size:13px;white-space:nowrap}
   nav.side button span{font-size:16px}
   .timer{bottom:calc(76px + env(safe-area-inset-bottom));right:10px}
   .card{padding:12px}
-  .ex-head{gap:8px}.ex-title{font-size:15px}
+  .ex-head{gap:8px}.ex-title{font-size:18px}
   .sets{grid-template-columns:34px minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);gap:6px}
   .sets input{font-size:18px;padding:10px 2px;min-height:44px}
   input,select,textarea{font-size:16px}   /* evita que el iPhone haga zoom */
@@ -812,13 +822,13 @@ function renderNav(){
     VIEWS.map(([k,l,i])=>`<button class="${view===k?'on':''}" onclick="go('${k}')"><span>${i}</span>${l}${k==='entrenar'&&S.draft?' •':''}</button>`).join('')+
     `<div class="grow"></div><div class="syncpill click" onclick="go('datos')">${sync}</div>`;
 }
-function render(){
+function render(keep){
   renderNav();
   const m=$('#main');
   const banner=FileSync.status==='needs'?`<div class="banner"><span>El navegador necesita permiso para volver a usar <b>${esc(FileSync.name)}</b>.</span><button class="btn sm" onclick="FileSync.reconnect()">Reconectar archivo</button></div>`:'';
   m.innerHTML=banner+(V[view]||V.inicio)();
   (AFTER[view]||(()=>{}))();
-  window.scrollTo(0,0);
+  if(keep!==true)window.scrollTo(0,0);
 }
 const V={},AFTER={};
 
@@ -896,11 +906,12 @@ function exCard(e,i,ses){
   const ref=here||any;
   const lib=S.library.find(l=>keyOf(l.name)===e.id||l.name===e.name);
   const link=def.link||(lib&&lib.link);
-  return `<div class="card ex">
+  const done=e.sets.length&&e.sets.every(s=>s.reps);
+  return `<div class="card ex ${done?'ex-done':''}">
    <div class="ex-head"><div><div class="ex-title">${i+1}. ${esc(e.name)}</div>
      <div class="row small muted" style="gap:6px;margin-top:4px">${def.muscle?`<span class="tag">${esc(def.muscle)}</span>`:''}${def.scheme?`<span class="tag acc">${esc(def.scheme).replace(/\n/g,' · ')}</span>`:''}${def.rest?`<span class="tag">⏱ ${esc(def.rest)}</span>`:''}${(def.warmup||def.feeder)?`<span class="tag">${def.warmup||0} calent. · ${def.feeder||0} feeder</span>`:''}${link?`<a class="tag" href="${esc(link)}" target="_blank" rel="noopener">vídeo ↗</a>`:''}</div>
-     ${def.reminder?`<div class="reminder" style="margin-top:6px">${esc(def.reminder)}</div>`:''}</div>
-     <button class="btn sm" onclick="Timer.start(${restSecs(def.rest)})">⏱ ${fmtRest(restSecs(def.rest))}</button></div>
+     ${def.id?`<label class="exnote ${def.reminder?'has':''}"><span>NOTA</span><input type="text" value="${esc(def.reminder||'')}" placeholder="p. ej. GRABARME!" onchange="setReminder('${def.id}',this)"></label>`:''}</div>
+     <button class="btn tbtn" onclick="Timer.start(${restSecs(def.rest)})" aria-label="Descanso ${fmtRest(restSecs(def.rest))}">⏱ ${fmtRest(restSecs(def.rest))}</button></div>
    ${ref?`<div class="hint"><b>Última vez${here?' en '+esc(D.gym):' ('+esc(ref.log.gym)+')'}</b> · R${ref.log.week}: ${ref.ex.sets.map(fmtSet).join('  ·  ')} <button class="btn sm ghost" onclick="copyLast(${i})">copiar pesos</button></div>`:''}
    ${def.id?notesBlock(def):''}
    ${warmBlock(def)}
@@ -927,6 +938,7 @@ function warmBlock(def){
 }
 function findDef(id){for(const s of S.sessions){const e=s.exercises.find(x=>x.id===id);if(e)return e}return null}
 function setWarm(id,ri,val){const e=findDef(id);if(!e||!S.draft)return;val=val.trim();const g=S.draft.gym;if(val)e.warm[ri].v[g]=val;else delete e.warm[ri].v[g];save(true);toast(e.warm[ri].label+' guardado para '+g)}
+function setReminder(id,el){const e=findDef(id);if(!e)return;e.reminder=el.value.trim();el.closest('.exnote').classList.toggle('has',!!e.reminder);save(true);toast(e.reminder?'Nota guardada':'Nota borrada')}
 function editExerciseById(id){for(let si=0;si<S.sessions.length;si++){const ei=S.sessions[si].exercises.findIndex(x=>x.id===id);if(ei>=0)return editExercise(si,ei)}}
 function fmtRest(s){return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
 function setVal(i,j,k,v){
@@ -944,10 +956,11 @@ function recolor(i,j){
   const ses=sessionById(D.sessionId)||{exercises:[]};const def=ses.exercises.find(x=>x.id===D.exercises[i].id)||{};
   const g=grade({reps:repsEl.value.trim(),rir:rirEl.value.trim()},parseScheme(def.scheme,D.exercises[i].sets.length)[j]);
   repsEl.className='reps'+(g?' g-'+g:'');repsEl.title=GRADE_TXT[g]||'';
+  const all=[...card.querySelectorAll('.sets input.reps')];card.classList.toggle('ex-done',all.length>0&&all.every(x=>x.value.trim()));
 }
-function copyLast(i){const D=S.draft;const e=D.exercises[i];const ref=lastFor(e.id,D.gym,D.editing?D.id:null)||lastFor(e.id,null,D.editing?D.id:null);if(!ref)return;e.sets.forEach((s,j)=>{if(!s.kg&&ref.ex.sets[j])s.kg=ref.ex.sets[j].kg});save(true);render()}
-function addSet(i){S.draft.exercises[i].sets.push({reps:'',kg:'',rir:''});save(true);render()}
-function delSet(i){S.draft.exercises[i].sets.pop();save(true);render()}
+function copyLast(i){const D=S.draft;const e=D.exercises[i];const ref=lastFor(e.id,D.gym,D.editing?D.id:null)||lastFor(e.id,null,D.editing?D.id:null);if(!ref)return;e.sets.forEach((s,j)=>{if(!s.kg&&ref.ex.sets[j])s.kg=ref.ex.sets[j].kg});save(true);render(true)}
+function addSet(i){S.draft.exercises[i].sets.push({reps:'',kg:'',rir:''});save(true);render(true)}
+function delSet(i){S.draft.exercises[i].sets.pop();save(true);render(true)}
 function addDraftExercise(){
   const name=prompt('Nombre del ejercicio');if(!name)return;
   S.draft.exercises.push({id:keyOf(name),name,note:'',sets:[{reps:'',kg:'',rir:''},{reps:'',kg:'',rir:''},{reps:'',kg:'',rir:''}]});save(true);render();
@@ -1139,7 +1152,7 @@ function editExercise(si,ei,preset){
    <div class="f" style="font-size:13px;color:var(--muted)"><span>Anotaciones por ejercicio (la común se ve siempre; la de cada gimnasio solo cuando entrenas allí)</span>
     <label class="f" style="margin:4px 0 8px"><span style="color:var(--text);font-weight:600">Común</span><textarea id="fe-note-c" rows="2">${esc((e.notes||{}).common||'')}</textarea></label>
     ${S.gyms.map((g,gi)=>`<label class="f" style="margin:0 0 8px"><span style="color:${gymColor(g)};font-weight:600">${esc(g)}</span><textarea id="fe-note-${gi}" rows="2" style="border-left:4px solid ${gymColor(g)}">${esc((e.notes||{})[g]||'')}</textarea></label>`).join('')}</div>
-   <label class="f"><span>Recordatorio (p. ej. GRABARME!!)</span><input type="text" id="fe-rem" value="${esc(e.reminder)}"></label>
+   <label class="f"><span>Nota (p. ej. GRABARME!!)</span><input type="text" id="fe-rem" value="${esc(e.reminder)}"></label>
    <label class="f"><span>Enlace a vídeo</span><input type="text" id="fe-link" value="${esc(e.link||'')}" placeholder="se rellena desde la lista de ejercicios si coincide"></label>
    <div class="row" style="justify-content:space-between;margin-top:8px">${ei>=0?`<button class="btn danger" onclick="S.sessions[${si}].exercises.splice(${ei},1);save();closeModal();render()">Quitar de la sesión</button>`:'<span></span>'}
    <div class="row"><button class="btn" onclick="closeModal()">Cancelar</button><button class="btn primary" onclick="saveExercise(${si},${ei})">Guardar</button></div></div>`);
