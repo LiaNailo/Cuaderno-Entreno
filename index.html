@@ -916,7 +916,7 @@ function exCard(e,i,ses){
    ${def.id?notesBlock(def):''}
    ${warmBlock(def)}
    <div class="sets"><div class="h">Serie</div><div class="h">Reps</div><div class="h">kg</div><div class="h">RIR</div>
-   ${e.sets.map((s,j)=>{const g=grade(s,ranges[j]);const p=ref&&ref.ex.sets[j]||{};return `<div class="n">${j+1}${ranges[j]&&ranges[j].hi?`<small>${ranges[j].lo===ranges[j].hi?ranges[j].lo:ranges[j].lo+'-'+ranges[j].hi}${ranges[j].target?' '+esc(ranges[j].target):''}</small>`:''}</div>
+   ${e.sets.map((s,j)=>{const g=grade(s,ranges[j]);const p=refSet(ref,j);return `<div class="n">${j+1}${ranges[j]&&ranges[j].hi?`<small>${ranges[j].lo===ranges[j].hi?ranges[j].lo:ranges[j].lo+'-'+ranges[j].hi}${ranges[j].target?' '+esc(ranges[j].target):''}</small>`:''}</div>
      <input type="text" inputmode="numeric" class="reps ${g?'g-'+g:''}" title="${GRADE_TXT[g]||''}" value="${esc(s.reps)}" placeholder="${esc(p.reps||'')}" oninput="recolor(${i},${j})" onchange="setVal(${i},${j},'reps',this.value)">
      <input type="text" inputmode="decimal" value="${esc(s.kg)}" placeholder="${esc(p.kg||'')}" onchange="setVal(${i},${j},'kg',this.value)">
      <input type="text" value="${esc(s.rir)}" placeholder="${esc(p.rir||'')}" oninput="recolor(${i},${j})" onchange="setVal(${i},${j},'rir',this.value)" title="Número o F (fallo)">
@@ -958,7 +958,9 @@ function recolor(i,j){
   repsEl.className='reps'+(g?' g-'+g:'');repsEl.title=GRADE_TXT[g]||'';
   const all=[...card.querySelectorAll('.sets input.reps')];card.classList.toggle('ex-done',all.length>0&&all.every(x=>x.value.trim()));
 }
-function copyLast(i){const D=S.draft;const e=D.exercises[i];const ref=lastFor(e.id,D.gym,D.editing?D.id:null)||lastFor(e.id,null,D.editing?D.id:null);if(!ref)return;e.sets.forEach((s,j)=>{if(!s.kg&&ref.ex.sets[j])s.kg=ref.ex.sets[j].kg});save(true);render(true)}
+// si la última vez hubo menos series, la serie que falta toma como referencia la última hecha
+function refSet(ref,j){if(!ref)return {};const a=ref.ex.sets.filter(s=>s.reps||s.kg);return ref.ex.sets[j]&&(ref.ex.sets[j].reps||ref.ex.sets[j].kg)?ref.ex.sets[j]:(a[a.length-1]||{})}
+function copyLast(i){const D=S.draft;const e=D.exercises[i];const ref=lastFor(e.id,D.gym,D.editing?D.id:null)||lastFor(e.id,null,D.editing?D.id:null);if(!ref)return;e.sets.forEach((s,j)=>{const r=refSet(ref,j);if(!s.kg&&r.kg)s.kg=r.kg});save(true);render(true)}
 function addSet(i){S.draft.exercises[i].sets.push({reps:'',kg:'',rir:''});save(true);render(true)}
 function delSet(i){S.draft.exercises[i].sets.pop();save(true);render(true)}
 function addDraftExercise(){
