@@ -10,6 +10,7 @@
 <meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)">
 <title>Mi cuaderno de entrenamiento</title>
+<meta name="app-version" content="2026-12-05.5">
 <style>
 :root{
   --bg:#f6f5f2;--surface:#ffffff;--surface2:#f0efeb;--line:#e3e1db;--text:#1d1c1a;--muted:#6b6862;
@@ -1217,6 +1218,7 @@ V.datos=()=>{
     <p class="small muted" style="margin-top:10px">¿Ya lo configuraste en otro dispositivo? Abre aquí el enlace que te enviaste, o pégalo en la casilla de arriba.</p>`}
   </div>
   ${garminCard()}
+  <p class="small muted">Versión de la app: ${esc((document.querySelector('meta[name=app-version]')||{}).content||'')}</p>
   <div class="grid g2">
    <div class="card"><h2>Archivo de datos</h2>
     ${!FileSync.supported?`<p class="small">Tu navegador no permite escribir directamente en un archivo (eso funciona en <b>Chrome</b> o <b>Edge</b> de escritorio). Usa <b>Exportar copia</b> y guárdala en tu carpeta de iCloud Drive o Google Drive; para recuperarla, <b>Importar copia</b>.</p>`:
@@ -1542,6 +1544,24 @@ AFTER.datos=()=>{if(GSync.on&&GG.state==='')GG.check()};
 
 /* ===================== Arranque ===================== */
 render();FileSync.init();
+/* Actualización automática: si en GitHub hay una versión nueva, recarga (el entreno en curso ya está guardado) */
+const AppUpdate={
+  mine:(document.querySelector('meta[name=app-version]')||{}).content||'',
+  async check(){
+    if(location.protocol!=='https:'||!navigator.onLine)return;
+    try{
+      const r=await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'});if(!r.ok)return;
+      const m=(await r.text()).match(/name="app-version" content="([^"]+)"/);const v=m&&m[1];
+      if(!v||v===this.mine||sessionStorage.getItem('upd-tried')===v)return;
+      const busy=document.activeElement&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+      if(busy||document.querySelector('.modal')){setTimeout(()=>this.check(),20000);return}
+      sessionStorage.setItem('upd-tried',v);
+      location.replace(location.pathname+'?v='+encodeURIComponent(v)+location.hash);
+    }catch(e){}
+  }
+};
+setTimeout(()=>AppUpdate.check(),1500);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')AppUpdate.check()});
 GSync.sync();
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')GSync.sync()});
 window.addEventListener('online',()=>GSync.sync());
