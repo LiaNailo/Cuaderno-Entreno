@@ -764,6 +764,7 @@ function targetRir(t){t=String(t||'').trim();if(!t)return NaN;if(/^F/i.test(t))r
 function grade(set,range){
   const reps=num(set.reps); if(isNaN(reps)||!range||!range.hi)return '';
   if(reps<range.lo)return 'low';
+  if(reps>range.hi)return 'up';                        // por encima del rango = verde, aunque el RIR sea menor
   if(reps>=range.hi){
     if(set.rir==null||String(set.rir).trim()==='')return 'top';
     const want=targetRir(range.target),got=rirNum(set.rir);
@@ -893,7 +894,7 @@ V.entrenar=()=>{
     <label class="f"><span>Fecha</span><input type="date" value="${D.date||''}" onchange="S.draft.date=this.value;save(true)"></label>
     <label class="f"><span>Duración</span><input type="text" placeholder="${D.started?'auto':'1h 15min'}" value="${esc(D.duration)}" onchange="S.draft.duration=this.value;save(true)"></label>
   </div>
-  <div class="legend"><span><i class="sw g-up"></i>Rango máx. con el RIR pautado → subir peso</span><span><i class="sw g-hold"></i>Rango máx. pero más cerca del fallo de lo pautado → mantener hasta verde</span><span><i class="sw g-ok"></i>Dentro del rango → mantener peso</span><span><i class="sw g-low"></i>Por debajo del rango → mantener / bajar</span></div></div>
+  <div class="legend"><span><i class="sw g-up"></i>Rango máx. con el RIR pautado, o más reps que el rango → subir peso</span><span><i class="sw g-hold"></i>Rango máx. pero más cerca del fallo de lo pautado → mantener hasta verde</span><span><i class="sw g-ok"></i>Dentro del rango → mantener peso</span><span><i class="sw g-low"></i>Por debajo del rango → mantener / bajar</span></div></div>
   ${D.exercises.map((e,i)=>exCard(e,i,ses)).join('')}
   <div class="row" style="margin-bottom:16px"><button class="btn sm" onclick="addDraftExercise()">+ Añadir ejercicio</button></div>
   <div class="card"><label class="f"><span>Comentarios del entreno</span><textarea onchange="S.draft.comment=this.value;save(true)" placeholder="¿Cómo te has sentido?">${esc(D.comment)}</textarea></label>
