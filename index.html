@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)">
 <title>Mi cuaderno de entrenamiento</title>
-<meta name="app-version" content="2026-12-08.5">
+<meta name="app-version" content="2026-12-08.6">
 <style>
 :root{
   --bg:#f6f5f2;--surface:#ffffff;--surface2:#f0efeb;--line:#e3e1db;--text:#1d1c1a;--muted:#6b6862;
@@ -740,8 +740,8 @@ function stepsCard(){
    <div class="st-bar"><span style="width:${pct}%" class="${ts>=g?'ok':''}"></span></div>
    <div class="st-week"><div><div class="muted small">Media esta semana</div><div class="stat" style="font-size:22px">${f(W.avg)}</div></div><div><div class="muted small">Días cumplidos</div><div class="stat" style="font-size:22px">${W.met} / ${W.n}</div></div></div>
    <div class="st-chart" aria-label="Pasos de los últimos 7 días">${last7.map(x=>`<div class="st-col" title="${fmtDate(x.k)}: ${f(x.s)} pasos (objetivo ${f(x.g)})"><div class="st-v">${x.s==null?'':x.s>=1000?Math.round(x.s/1000)+'k':x.s}</div><div class="st-b"><i style="height:${x.s?Math.max(3,x.s/mx*100):0}%" class="${x.s!=null&&x.s>=x.g?'ok':''}${x.k===today?' now':''}"></i><b style="bottom:${x.g/mx*100}%"></b></div><div class="st-d">${dl(x.k)}</div></div>`).join('')}</div>
-   ${weeks.length?`<table class="small" style="margin-top:12px"><thead><tr><th>Semana</th><th style="text-align:right">Media/día</th><th style="text-align:right">Cumplidos</th></tr></thead><tbody>${weeks.map(w=>`<tr><td>${new Date(w.m+'T12:00').toLocaleDateString('es-ES',{day:'numeric',month:'short'})} – ${new Date(addDays(w.m,6)+'T12:00').toLocaleDateString('es-ES',{day:'numeric',month:'short'})}</td><td style="text-align:right;font-variant-numeric:tabular-nums"><b class="${w.avg>=Steps.goal(w.m)?'st-ok':''}">${f(w.avg)}</b></td><td style="text-align:right">${w.met} / ${w.n}</td></tr>`).join('')}</tbody></table>`:''}
-   <details style="margin-top:10px"><summary class="small muted">Objetivo diario</summary><label class="f" style="margin-top:8px"><span>Mi objetivo (vacío = el que marque Garmin cada día)</span><input type="number" inputmode="numeric" min="0" step="500" value="${+S.settings.stepGoal||''}" placeholder="${f(+((st.days[today]||{}).g)||10000)}" onchange="S.settings.stepGoal=+this.value||0;save();render(true)"></label></details>
+   ${weeks.length?`<details style="margin-top:12px"><summary class="small muted">Semanas anteriores · media ${f(Math.round(weeks.reduce((a,w)=>a+w.avg,0)/weeks.length))}/día</summary><table class="small" style="margin-top:8px"><thead><tr><th>Semana</th><th style="text-align:right">Media/día</th><th style="text-align:right">Cumplidos</th></tr></thead><tbody>${weeks.map(w=>`<tr><td>${new Date(w.m+'T12:00').toLocaleDateString('es-ES',{day:'numeric',month:'short'})} – ${new Date(addDays(w.m,6)+'T12:00').toLocaleDateString('es-ES',{day:'numeric',month:'short'})}</td><td style="text-align:right;font-variant-numeric:tabular-nums"><b class="${w.avg>=Steps.goal(w.m)?'st-ok':''}">${f(w.avg)}</b></td><td style="text-align:right">${w.met} / ${w.n}</td></tr>`).join('')}</tbody></table></details>`:''}
+   <details style="margin-top:8px"><summary class="small muted">Objetivo diario</summary><label class="f" style="margin-top:8px"><span>Mi objetivo (vacío = el que marque Garmin cada día)</span><input type="number" inputmode="numeric" min="0" step="500" value="${+S.settings.stepGoal||''}" placeholder="${f(+((st.days[today]||{}).g)||10000)}" onchange="S.settings.stepGoal=+this.value||0;save();render(true)"></label></details>
    ${st.error?`<p class="small" style="color:var(--bad);margin:8px 0 0">Garmin: ${esc(st.error)}</p>`:''}</div>`;
 }
 const SYNC_KEY='cuaderno-sync';
