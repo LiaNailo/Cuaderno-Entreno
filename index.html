@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)">
 <title>Mi cuaderno de entrenamiento</title>
-<meta name="app-version" content="2026-12-08.1">
+<meta name="app-version" content="2026-12-08.2">
 <style>
 :root{
   --bg:#f6f5f2;--surface:#ffffff;--surface2:#f0efeb;--line:#e3e1db;--text:#1d1c1a;--muted:#6b6862;
@@ -744,14 +744,14 @@ function rirNum(r){if(r==null||r==='')return NaN;if(/^f/i.test(String(r).trim())
 function isF(r){return /^f/i.test(String(r??'').trim())}
 function parseScheme(scheme,nSets){ // -> [{lo,hi,target}]
   const out=[];
-  String(scheme||'').split(/\n/).forEach(line=>{
+  String(scheme||'').split(/\n/).forEach((line,li)=>{
     const m=line.match(/(\d+)\s*x\s*(\d+)(?:\s*[-\/]\s*(\d+))?/i); if(!m)return;
     const n=+m[1],lo=+m[2],hi=m[3]?+m[3]:+m[2];
     const tm=line.match(/\(([^)]*)\)/);let targets=[];
     if(tm){const t=tm[1].trim();targets=/^RIR|^RPE/i.test(t)?Array(n).fill(t):t.split(/\s*-\s*/);}
-    for(let i=0;i<n;i++)out.push({lo,hi,target:targets[i]||targets[targets.length-1]||''});
+    for(let i=0;i<n;i++)out.push({lo,hi,target:targets[i]||targets[targets.length-1]||'',g:li});   // g = bloque (p. ej. «2x12-14» van en pack)
   });
-  while(out.length<nSets)out.push(out[out.length-1]||{lo:0,hi:0,target:''});
+  while(out.length<nSets)out.push({...(out[out.length-1]||{lo:0,hi:0,target:''}),g:'extra'+out.length});
   return out;
 }
 function restSecs(r){
@@ -793,7 +793,8 @@ function lastFor(exId,gym,excludeId){
 function currentWeek(){return routineLogs().reduce((m,l)=>Math.max(m,l.week||0),0)||S.routineWeekStart||1}
 function suggestWeek(sessionId){const w=currentWeek();return routineLogs().some(l=>l.week===w&&l.sessionId===sessionId)?w+1:w}
 // series que la última vez llegaron al máximo cumpliendo el RIR (verde) -> toca subir peso
-function upSets(ref,ranges){if(!ref)return [];const o=[];ref.ex.sets.forEach((s,j)=>{if(ranges[j]&&grade(s,ranges[j])==='up')o.push(j)});return o}
+// las series de un mismo bloque (2x12-14…) solo suben si TODAS llegaron al máximo cumpliendo el RIR
+function upSets(ref,ranges){if(!ref)return [];const S2=ref.ex.sets,ok=j=>ranges[j]&&S2[j]&&grade(S2[j],ranges[j])==='up';const o=[];S2.forEach((s,j)=>{if(!ok(j))return;const grp=ranges.map((r,k)=>k).filter(k=>ranges[k].g===ranges[j].g);if(grp.every(ok))o.push(j)});return o}
 function needUp(ref,ranges,j,kg){if(!upSets(ref,ranges).includes(j))return false;const a=num(kg),b=num(ref.ex.sets[j].kg);return !(a>b)}
 function fmtSet(s){return `${s.reps||'–'}×${s.kg||'–'}${s.rir!==''&&s.rir!=null?' @'+s.rir:''}`}
 function fmtDate(d){if(!d)return '';const x=new Date(d+'T12:00');return x.toLocaleDateString('es-ES',{weekday:'short',day:'numeric',month:'short'})}
@@ -922,7 +923,7 @@ function exCard(e,i,ses){
      ${def.id?`<label class="exnote ${def.reminder?'has':''}"><span>NOTA</span><input type="text" value="${esc(def.reminder||'')}" placeholder="p. ej. GRABARME!" onchange="setReminder('${def.id}',this)"></label>`:''}</div>
      <button class="btn tbtn" onclick="Timer.start(${restSecs(def.rest)})" aria-label="Descanso ${fmtRest(restSecs(def.rest))}">⏱ ${fmtRest(restSecs(def.rest))}</button></div>
    ${ref?`<div class="hint"><b>Última vez${here?' en '+esc(D.gym):' ('+esc(ref.log.gym)+')'}</b> · R${ref.log.week}: ${ref.ex.sets.map(fmtSet).join('  ·  ')} <button class="btn sm ghost" onclick="copyLast(${i})">copiar pesos</button></div>`:''}
-   ${ups.length?`<div class="upwarn">⬆ <b>Toca subir peso</b> en ${ups.length===1?'la serie '+(ups[0]+1):'las series '+ups.map(j=>j+1).join(', ').replace(/, (\d+)$/,' y $1')}: la última vez llegaste al máximo de reps cumpliendo el RIR.</div>`:''}
+   ${ups.length?`<div class="upwarn">⬆ <b>Toca subir peso</b> en ${ups.length===1?'la serie '+(ups[0]+1):'las series '+ups.map(j=>j+1).join(', ').replace(/, (\d+)$/,' y $1')}: la última vez llegaste al máximo de reps cumpliendo el RIR${ranges.some((r,k)=>ranges.filter(x=>x.g===r.g).length>1)?' (en las series que van juntas, en todas)':''}.</div>`:''}
    ${def.id?notesBlock(def):''}
    ${warmBlock(def)}
    <div class="sets"><div class="h">Serie</div><div class="h">Reps</div><div class="h">kg</div><div class="h">RIR</div>
