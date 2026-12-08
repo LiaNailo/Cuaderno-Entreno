@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)">
 <title>Mi cuaderno de entrenamiento</title>
-<meta name="app-version" content="2026-12-08.3">
+<meta name="app-version" content="2026-12-08.4">
 <style>
 :root{
   --bg:#f6f5f2;--surface:#ffffff;--surface2:#f0efeb;--line:#e3e1db;--text:#1d1c1a;--muted:#6b6862;
@@ -940,7 +940,7 @@ function exCard(e,i,ses){
    ${ref?`<div class="hint"><b>Última vez${here?' en '+esc(D.gym):' ('+esc(ref.log.gym)+')'}${ref.ex.machine?' · '+esc(ref.ex.machine):''}</b> · R${ref.log.week}: ${ref.ex.sets.map(fmtSet).join('  ·  ')} <button class="btn sm ghost" onclick="copyLast(${i})">copiar pesos</button></div>`:''}
    ${ups.length?`<div class="upwarn">⬆ <b>Toca subir peso</b> en ${ups.length===1?'la serie '+(ups[0]+1):'las series '+ups.map(j=>j+1).join(', ').replace(/, (\d+)$/,' y $1')}: la última vez llegaste al máximo de reps cumpliendo el RIR${ranges.some((r,k)=>ranges.filter(x=>x.g===r.g).length>1)?' (en las series que van juntas, en todas)':''}.</div>`:''}
    ${def.id?notesBlock(def):''}
-   ${warmBlock(def)}
+   ${warmBlock(def,mach)}
    <div class="sets"><div class="h">Serie</div><div class="h">Reps</div><div class="h">kg</div><div class="h">RIR</div>
    ${e.sets.map((s,j)=>{const g=grade(s,ranges[j]);const p=refSet(ref,j);return `<div class="n">${j+1}${ranges[j]&&ranges[j].hi?`<small>${ranges[j].lo===ranges[j].hi?ranges[j].lo:ranges[j].lo+'-'+ranges[j].hi}${ranges[j].target?' '+esc(ranges[j].target):''}</small>`:''}</div>
      <input type="text" inputmode="numeric" class="reps ${g?'g-'+g:''}" title="${GRADE_TXT[g]||''}" value="${esc(s.reps)}" placeholder="${esc(p.reps||'')}" oninput="recolor(${i},${j})" onchange="setVal(${i},${j},'reps',this.value)">
@@ -954,16 +954,18 @@ function exCard(e,i,ses){
      <label class="f" style="margin-top:10px"><span>Nota de hoy</span><input type="text" value="${esc(e.note||'')}" onchange="S.draft.exercises[${i}].note=this.value;save(true)"></label>
    </details></div>`;
 }
-function warmBlock(def){
+function warmBlock(def,mach){
   if(!def.id||!def.warm||!def.warm.length)return '';
-  const gym=S.draft.gym;const others=S.gyms.filter(g=>g!==gym);
-  return `<div class="warm"><div class="spread small"><b>Calentamiento / feeder · ${esc(gym)}</b><button class="btn sm ghost" onclick="editExerciseById('${def.id}')">todos los gyms ✎</button></div>
+  const gym=S.draft.gym,k=wkey(gym,mach);const others=warmCols(def.machines).filter(c=>c!==k);
+  return `<div class="warm"><div class="spread small"><b>Calentamiento / feeder · ${esc(k)}</b><button class="btn sm ghost" onclick="editExerciseById('${def.id}')">todos los gyms ✎</button></div>
    <div class="warm-g">${def.warm.map((r,ri)=>`<span class="muted small">${esc(r.label)}</span>
-     <input type="text" value="${esc(r.v[gym]||'')}" placeholder="kg" onchange="setWarm('${def.id}',${ri},this.value)">
-     <span class="small muted">${others.map(g=>r.v[g]?esc(g)+': '+esc(r.v[g]):'').filter(Boolean).join(' · ')}</span>`).join('')}</div></div>`;
+     <input type="text" value="${esc(r.v[k]||'')}" placeholder="${esc(mach&&r.v[gym]?r.v[gym]:'kg')}" onchange="setWarm('${def.id}',${ri},this.value)">
+     <span class="small muted">${others.map(g=>r.v[g]?esc(g.startsWith(gym+' · ')?g.slice(gym.length+3):g)+': '+esc(r.v[g]):'').filter(Boolean).join(' · ')}</span>`).join('')}</div></div>`;
 }
+function wkey(gym,m){return m?gym+' · '+m:gym}
+function warmCols(machines){return S.gyms.flatMap(g=>{const ms=((machines||{})[g]||[]).filter(Boolean);return ms.length>1?ms.map(m=>wkey(g,m)):[g]})}
 function findDef(id){for(const s of S.sessions){const e=s.exercises.find(x=>x.id===id);if(e)return e}return null}
-function setWarm(id,ri,val){const e=findDef(id);if(!e||!S.draft)return;val=val.trim();const g=S.draft.gym;if(val)e.warm[ri].v[g]=val;else delete e.warm[ri].v[g];save(true);toast(e.warm[ri].label+' guardado para '+g)}
+function setWarm(id,ri,val){const e=findDef(id);if(!e||!S.draft)return;val=val.trim();const dx=S.draft.exercises.find(x=>x.id===id);const g=wkey(S.draft.gym,machinesOf(e,S.draft.gym).length>1&&dx?dx.machine:'');if(val)e.warm[ri].v[g]=val;else delete e.warm[ri].v[g];save(true);toast(e.warm[ri].label+' guardado para '+g)}
 function setReminder(id,el){const e=findDef(id);if(!e)return;e.reminder=el.value.trim();el.closest('.exnote').classList.toggle('has',!!e.reminder);save(true);toast(e.reminder?'Nota guardada':'Nota borrada')}
 function editExerciseById(id){for(let si=0;si<S.sessions.length;si++){const ei=S.sessions[si].exercises.findIndex(x=>x.id===id);if(ei>=0)return editExercise(si,ei)}}
 function fmtRest(s){return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')}
@@ -1158,7 +1160,7 @@ function viewRoutine(id){
    ${r.sessions.map(s=>`<h3 style="margin-top:14px">${esc(s.name)}</h3><table><tbody>${s.exercises.map(e=>`<tr><td><b>${esc(e.name)}</b><div class="small muted">${esc(e.muscle)}</div></td><td class="small" style="white-space:pre-line">${esc(e.scheme)}</td><td class="small">${esc(e.rest)}</td></tr>`).join('')||'<tr><td class="muted">Sin ejercicios</td></tr>'}</tbody></table>`).join('')}
    <div class="row" style="justify-content:space-between;margin-top:16px"><button class="btn sm" onclick="const n=prompt('Nombre',S.routines.find(x=>x.id==='${r.id}').name);if(n){S.routines.find(x=>x.id==='${r.id}').name=n;save();closeModal();render()}">Renombrar</button><button class="btn" onclick="closeModal()">Cerrar</button></div>`);
 }
-function renameGym(i,v){const old=S.gyms[i];S.gyms[i]=v;S.logs.forEach(l=>{if(l.gym===old)l.gym=v});S.sessions.forEach(s=>s.exercises.forEach(e=>{if(e.machines&&old in e.machines){e.machines[v]=e.machines[old];delete e.machines[old]}(e.warm||[]).forEach(r=>{if(old in r.v){r.v[v]=r.v[old];delete r.v[old]}});if(e.notes&&old in e.notes){e.notes[v]=e.notes[old];delete e.notes[old]}}));if(S.gymColors[old]){S.gymColors[v]=S.gymColors[old];delete S.gymColors[old]}if(S.draft&&S.draft.gym===old)S.draft.gym=v;save()}
+function renameGym(i,v){const old=S.gyms[i];S.gyms[i]=v;S.logs.forEach(l=>{if(l.gym===old)l.gym=v});S.sessions.forEach(s=>s.exercises.forEach(e=>{if(e.machines&&old in e.machines){e.machines[v]=e.machines[old];delete e.machines[old]}(e.warm||[]).forEach(r=>{for(const k of Object.keys(r.v)){if(k===old||k.startsWith(old+' · ')){r.v[v+k.slice(old.length)]=r.v[k];delete r.v[k]}}});if(e.notes&&old in e.notes){e.notes[v]=e.notes[old];delete e.notes[old]}}));if(S.gymColors[old]){S.gymColors[v]=S.gymColors[old];delete S.gymColors[old]}if(S.draft&&S.draft.gym===old)S.draft.gym=v;save()}
 function addSession(){const n=prompt('Nombre de la sesión (p. ej. Pierna C)');if(!n)return;S.sessions.push({id:keyOf(n)+'-'+uid().slice(-3),name:n,exercises:[]});save();render()}
 function renameSession(i){const n=prompt('Nuevo nombre',S.sessions[i].name);if(!n)return;S.sessions[i].name=n;save();render()}
 function delSession(i){if(!confirm('¿Borrar la sesión «'+S.sessions[i].name+'»? El historial se conserva.'))return;S.sessions.splice(i,1);save();render()}
@@ -1166,7 +1168,7 @@ function moveSession(i,d){const j=i+d;if(j<0||j>=S.sessions.length)return;[S.ses
 function moveEx(si,ei,d){const a=S.sessions[si].exercises,j=ei+d;if(j<0||j>=a.length)return;[a[ei],a[j]]=[a[j],a[ei]];save();render()}
 function editExercise(si,ei,preset){
   const e=ei>=0?S.sessions[si].exercises[ei]:Object.assign({muscle:'',name:'',scheme:'3x10-12 (RIR1)',rest:"2'",sets:3,warmup:1,feeder:1,warm:[],notes:{},setup:'',reminder:'',tip:'',link:''},preset||{});
-  EW={warmup:e.warmup,feeder:e.feeder,warm:structuredClone(e.warm||[])};normWarm(EW);
+  EW={warmup:e.warmup,feeder:e.feeder,warm:structuredClone(e.warm||[]),machines:structuredClone(e.machines||{})};normWarm(EW);
   const muscles=[...new Set(S.library.map(l=>l.muscle).concat(S.volume.map(v=>v.muscle)))].filter(Boolean);
   modal(`<h2>${ei>=0?'Editar':'Nuevo'} ejercicio · ${esc(S.sessions[si].name)}</h2>
    <label class="f"><span>Nombre</span><input type="text" id="fe-name" list="libnames" value="${esc(e.name)}"></label>
@@ -1178,12 +1180,12 @@ function editExercise(si,ei,preset){
     <label class="f"><span>Nº series calentamiento / feeder</span><div class="row" style="flex-wrap:nowrap"><input type="number" min="0" id="fe-warm" value="${e.warmup}" title="Series de calentamiento" onchange="EW.warmup=+this.value;normWarm(EW);drawWarmEditor()"><input type="number" min="0" id="fe-feed" value="${e.feeder}" title="Feeder sets" onchange="EW.feeder=+this.value;normWarm(EW);drawWarmEditor()"></div></label>
    </div>
    <label class="f"><span>Esquema (una línea por bloque, p. ej. 1x8-10 (RIR1) ↵ 2x10-12 (RIR1))</span><textarea id="fe-scheme">${esc(e.scheme)}</textarea></label>
-   <div class="f" style="font-size:13px;color:var(--muted)"><span>Pesos de calentamiento / feeder por gimnasio</span><div id="fe-warmgrid"></div></div>
+   <div class="f" style="font-size:13px;color:var(--muted)"><span>Máquinas por gimnasio (opcional): si en un gimnasio lo haces en 2 máquinas, escribe sus nombres separados por «/», p. ej. <i>Nautilus / Technogym</i>. Al entrenar elegirás cuál usas y en kg pondrás solo un número.</span>
+    ${S.gyms.map((g,gi)=>`<label class="f" style="margin:4px 0 8px"><span style="color:${gymColor(g)};font-weight:600">${esc(g)}</span><input type="text" id="fe-mach-${gi}" oninput="setEWmach(${gi},this.value)" value="${esc(machinesOf(e,g).join(' / '))}" placeholder="una sola máquina: déjalo vacío" style="border-left:4px solid ${gymColor(g)}"></label>`).join('')}</div>
+   <div class="f" style="font-size:13px;color:var(--muted)"><span>Pesos de calentamiento / feeder por gimnasio (y por máquina si hay dos)</span><div id="fe-warmgrid"></div></div>
    <div class="f" style="font-size:13px;color:var(--muted)"><span>Anotaciones por ejercicio (la común se ve siempre; la de cada gimnasio solo cuando entrenas allí)</span>
     <label class="f" style="margin:4px 0 8px"><span style="color:var(--text);font-weight:600">Común</span><textarea id="fe-note-c" rows="2">${esc((e.notes||{}).common||'')}</textarea></label>
     ${S.gyms.map((g,gi)=>`<label class="f" style="margin:0 0 8px"><span style="color:${gymColor(g)};font-weight:600">${esc(g)}</span><textarea id="fe-note-${gi}" rows="2" style="border-left:4px solid ${gymColor(g)}">${esc((e.notes||{})[g]||'')}</textarea></label>`).join('')}</div>
-   <div class="f" style="font-size:13px;color:var(--muted)"><span>Máquinas por gimnasio (opcional): si en un gimnasio lo haces en 2 máquinas, escribe sus nombres separados por «/», p. ej. <i>Nautilus / Technogym</i>. Al entrenar elegirás cuál usas y en kg pondrás solo un número.</span>
-    ${S.gyms.map((g,gi)=>`<label class="f" style="margin:4px 0 8px"><span style="color:${gymColor(g)};font-weight:600">${esc(g)}</span><input type="text" id="fe-mach-${gi}" value="${esc(machinesOf(e,g).join(' / '))}" placeholder="una sola máquina: déjalo vacío" style="border-left:4px solid ${gymColor(g)}"></label>`).join('')}</div>
    <label class="f"><span>Nota (p. ej. GRABARME!!)</span><input type="text" id="fe-rem" value="${esc(e.reminder)}"></label>
    <label class="f"><span>Enlace a vídeo</span><input type="text" id="fe-link" value="${esc(e.link||'')}" placeholder="se rellena desde la lista de ejercicios si coincide"></label>
    <div class="row" style="justify-content:space-between;margin-top:8px">${ei>=0?`<button class="btn danger" onclick="S.sessions[${si}].exercises.splice(${ei},1);save();closeModal();render()">Quitar de la sesión</button>`:'<span></span>'}
@@ -1191,12 +1193,13 @@ function editExercise(si,ei,preset){
   drawWarmEditor();
 }
 let EW=null;
-function setEW(ri,gi,v){v=v.trim();const g=S.gyms[gi];if(v)EW.warm[ri].v[g]=v;else delete EW.warm[ri].v[g]}
+function setEWmach(gi,v){if(!EW)return;const ms=v.split('/').map(x=>x.trim()).filter(Boolean);if(ms.length)EW.machines[S.gyms[gi]]=ms;else delete EW.machines[S.gyms[gi]];drawWarmEditor()}
+function setEW(ri,ci,v){v=v.trim();const g=warmCols(EW.machines)[ci];if(v)EW.warm[ri].v[g]=v;else delete EW.warm[ri].v[g]}
 function drawWarmEditor(){
   const el=document.getElementById('fe-warmgrid');if(!el)return;
-  el.innerHTML=EW.warm.length?`<table class="warm-t"><thead><tr><th></th>${S.gyms.map(g=>`<th>${esc(g)}</th>`).join('')}</tr></thead><tbody>
-   ${EW.warm.map((r,ri)=>`<tr><td><b>${esc(r.label)}</b></td>${S.gyms.map((g,gi)=>`<td><input type="text" value="${esc(r.v[g]||'')}" onchange="setEW(${ri},${gi},this.value)"></td>`).join('')}</tr>`).join('')}
-  </tbody></table>`:'<p class="small muted" style="margin:4px 0 0">Indica arriba cuántas series de calentamiento / feeder hace este ejercicio y aparecerán aquí.</p>';
+  el.innerHTML=EW.warm.length?`<div style="overflow-x:auto"><table class="warm-t"><thead><tr><th></th>${warmCols(EW.machines).map(g=>`<th>${esc(g)}</th>`).join('')}</tr></thead><tbody>
+   ${EW.warm.map((r,ri)=>`<tr><td><b>${esc(r.label)}</b></td>${warmCols(EW.machines).map((g,ci)=>`<td><input type="text" value="${esc(r.v[g]||'')}" placeholder="${esc(g.includes(' · ')&&r.v[g.split(' · ')[0]]||'')}" onchange="setEW(${ri},${ci},this.value)"></td>`).join('')}</tr>`).join('')}
+  </tbody></table></div>`:'<p class="small muted" style="margin:4px 0 0">Indica arriba cuántas series de calentamiento / feeder hace este ejercicio y aparecerán aquí.</p>';
 }
 function saveExercise(si,ei){
   const g=id=>document.getElementById(id).value.trim();const name=g('fe-name');if(!name)return toast('Pon un nombre');
