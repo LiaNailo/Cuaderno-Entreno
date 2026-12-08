@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)">
 <title>Mi cuaderno de entrenamiento</title>
-<meta name="app-version" content="2026-12-08.4">
+<meta name="app-version" content="2026-12-08.5">
 <style>
 :root{
   --bg:#f6f5f2;--surface:#ffffff;--surface2:#f0efeb;--line:#e3e1db;--text:#1d1c1a;--muted:#6b6862;
@@ -96,6 +96,18 @@ th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;le
 .mach{display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
 .mach>span{font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--muted);text-transform:uppercase}
 .mach .seg button{min-height:38px;font-size:15px;padding:6px 14px}
+.st-today{display:flex;justify-content:space-between;align-items:flex-end;gap:10px;margin-top:8px;flex-wrap:wrap}
+.st-ok{color:var(--good)}
+.st-bar{height:8px;border-radius:99px;background:var(--surface2);margin:10px 0 14px;overflow:hidden}
+.st-bar span{display:block;height:100%;background:var(--accent);border-radius:99px}.st-bar span.ok{background:var(--good)}
+.st-week{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.st-chart{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;align-items:end}
+.st-col{text-align:center;min-width:0}.st-v{font-size:11px;color:var(--muted);height:15px;font-variant-numeric:tabular-nums}
+.st-b{position:relative;height:90px;background:var(--surface2);border-radius:6px;overflow:hidden}
+.st-b i{position:absolute;left:0;right:0;bottom:0;background:color-mix(in srgb,var(--accent) 70%,transparent);border-radius:6px 6px 0 0}
+.st-b i.ok{background:var(--good)}.st-b i.now{opacity:.65}
+.st-b b{position:absolute;left:0;right:0;border-top:2px dashed color-mix(in srgb,var(--text) 45%,transparent)}
+.st-d{font-size:12px;color:var(--muted);margin-top:4px;text-transform:uppercase}
 .upwarn{margin-top:10px;padding:9px 12px;border-radius:8px;background:var(--good-bg);color:var(--good);font-size:14px;border:1px solid color-mix(in srgb,var(--good) 40%,transparent)}
 .sets input.kg.subir{border:2px solid var(--good);box-shadow:0 0 0 3px color-mix(in srgb,var(--good) 18%,transparent)}
 .sets input.kg.subir::placeholder{color:var(--good);opacity:.9}
@@ -230,7 +242,7 @@ function json_(obj) {
 // La app lee los datos
 function doGet(e) {
   if (!e || !e.parameter || e.parameter.token !== TOKEN) return json_({ error: 'token' });
-  if (e.parameter.info) return json_({ garmin: true, version: GARMIN_VERSION, hasKey: !!PropertiesService.getScriptProperties().getProperty('GARMIN_KEY') });
+  if (e.parameter.info) return json_({ garmin: true, version: GARMIN_VERSION, steps: STEPS_VERSION, hasKey: !!PropertiesService.getScriptProperties().getProperty('GARMIN_KEY') });
   const txt = getFile_().getBlob().getDataAsString();
   return ContentService.createTextOutput(txt || '{}').setMimeType(ContentService.MimeType.JSON);
 }
@@ -247,6 +259,7 @@ function doPost(e) {
     return json_(garminSync());
   }
   if (body.action === 'garminSync') return json_(garminSync());
+  if (body.action === 'garminSteps') return json_(stepsSync());
   if (!body.data) return json_({ error: 'data' });
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -502,12 +515,52 @@ function garminSync() {
       d.run.garmin = { last: new Date().toISOString(), added: 0, error: String(e.message || e) };
     }
     try { applyCoach_(d); } catch (e) {}
+    addSteps_(d);
     f.setContent(JSON.stringify(d));   // updatedAt no cambia: la app fusiona las carreras por id
     res = d.run.garmin;
   } finally {
     lock.releaseLock();
   }
   return res;
+}
+
+/* ===================== Garmin (pasos diarios) ===================== */
+const STEPS_VERSION = 1;
+// Trae los pasos de cada día (y el objetivo de Garmin) y los guarda en d.steps.days
+function addSteps_(d) {
+  d.steps = d.steps || {}; d.steps.days = d.steps.days || {};
+  const have = Object.keys(d.steps.days).length;
+  const back = have ? 10 : 84;                 // la primera vez, 12 semanas; luego, los últimos 10 días
+  try {
+    let end = new Date();
+    for (let left = back; left > 0; left -= 28) {   // Garmin da como mucho 28 días por consulta
+      const n = Math.min(28, left), start = new Date(end); start.setDate(start.getDate() - n + 1);
+      const list = garminGet_('/usersummary-service/stats/steps/daily/' + isoDay_(start) + '/' + isoDay_(end)) || [];
+      list.forEach(function (x) {
+        if (!x || !x.calendarDate || x.totalSteps == null) return;
+        d.steps.days[x.calendarDate] = { s: Math.round(x.totalSteps), g: x.stepGoal ? Math.round(x.stepGoal) : 0 };
+      });
+      end = new Date(start); end.setDate(end.getDate() - 1);
+    }
+    d.steps.last = new Date().toISOString(); d.steps.error = '';
+  } catch (e) {
+    d.steps.last = new Date().toISOString(); d.steps.error = String(e.message || e);
+  }
+}
+// Solo pasos (rápido): la app lo pide al abrirla, como mucho cada 30 minutos
+function stepsSync() {
+  if (!PropertiesService.getScriptProperties().getProperty('GARMIN_KEY')) return { error: 'Falta la clave de Garmin' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const f = getFile_();
+    const d = JSON.parse(f.getBlob().getDataAsString() || '{}');
+    addSteps_(d);
+    f.setContent(JSON.stringify(d));
+    return { last: d.steps.last, error: d.steps.error, days: Object.keys(d.steps.days).length };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 // Ejecútala una vez (▶ Ejecutar) para dar permisos y que Garmin se revise solo cada 3 horas
@@ -539,6 +592,7 @@ function load(){
 function migrate(d){
   d.gyms=d.gyms||['Gimnasio'];d.sessions=d.sessions||[];d.logs=d.logs||[];d.plan=d.plan||[];d.volume=d.volume||[];d.library=d.library||[];
   d.settings=Object.assign({rest:true,sound:true},d.settings||{});
+  if(!d.steps||typeof d.steps!=='object')d.steps={days:{}};d.steps.days=d.steps.days||{};
   d.updatedAt=d.updatedAt||'';d.deleted=d.deleted||[];
   d.routineId=d.routineId||'r1';d.routineName=d.routineName||'Rutina 1';d.routineStart=d.routineStart||'';d.routineWeekStart=d.routineWeekStart||1;d.routines=d.routines||[];
   d.logs.forEach(l=>{if(!l.routine)l.routine=d.routineId});
@@ -652,6 +706,44 @@ const FileSync={
 };
 
 /* ---- Sincronización con Google Drive (Apps Script) ---- */
+/* ===================== PASOS (Garmin) ===================== */
+const Steps={busy:false,
+  goal(day){const o=+S.settings.stepGoal||0;return o||(+((S.steps.days[day]||{}).g)||0)||(+S.settings.lastGarminGoal||0)||10000},
+  async now(quiet){
+    if(!GSync.on||this.busy)return;this.busy=true;if(!quiet)toast('Leyendo tus pasos del Garmin…');
+    try{const d=await GG.call('garminSteps');await GSync.sync();if(!quiet)toast(d&&d.error?'Garmin: '+d.error:'Pasos actualizados ✓');}
+    catch(e){if(!quiet)toast('Garmin: '+e.message)}
+    this.busy=false;if(!isTyping())render(true);
+  },
+  auto(){const l=S.steps&&S.steps.last;if(!l||Date.now()-new Date(l)>30*60e3)this.now(true)}
+};
+function isoOf(d){return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)}
+function mondayOf(iso){const d=new Date(iso+'T12:00');d.setDate(d.getDate()-((d.getDay()+6)%7));return isoOf(d)}
+function addDays(iso,n){const d=new Date(iso+'T12:00');d.setDate(d.getDate()+n);return isoOf(d)}
+function stepWeek(mon){const today=todayISO();const out=[];for(let i=0;i<7;i++){const k=addDays(mon,i);if(k>today)break;const v=S.steps.days[k];out.push({k,s:v?+v.s:null,g:Steps.goal(k),today:k===today})}
+  const full=out.filter(x=>x.s!=null&&!x.today),cnt=out.filter(x=>x.s!=null);
+  const base=full.length?full:cnt;   // media sin contar hoy (que aún no ha acabado), salvo que solo haya hoy
+  return {days:out,avg:base.length?Math.round(base.reduce((a,x)=>a+x.s,0)/base.length):null,met:cnt.filter(x=>x.s>=x.g).length,n:cnt.length}}
+function stepsCard(){
+  if(!GSync.on)return '';
+  const st=S.steps||{days:{}};const ks=Object.keys(st.days).sort();
+  if(!ks.length)return `<div class="card"><h2>👣 Pasos</h2><p class="small muted">${GG.state==='old'?'Actualiza tu script de Google para traer los pasos del Garmin (pestaña <a href="#datos">Datos</a>).':GG.state==='nokey'?'Conecta tu Garmin en <a href="#datos">Datos</a> para ver tus pasos.':st.error?'Garmin: '+esc(st.error):'Leyendo tus pasos del Garmin…'}</p>${GG.state==='ready'?'<button class="btn sm" onclick="Steps.now()">Actualizar pasos</button>':''}</div>`;
+  const today=todayISO(),t=st.days[today],g=Steps.goal(today),ts=t?+t.s:0,pct=Math.min(100,Math.round(ts/g*100));
+  const mon=mondayOf(today),W=stepWeek(mon);
+  const last7=[];for(let i=6;i>=0;i--){const k=addDays(today,-i),v=st.days[k];last7.push({k,s:v?+v.s:null,g:Steps.goal(k)})}
+  const mx=Math.max(...last7.map(x=>Math.max(x.s||0,x.g)),1);
+  const weeks=[];for(let i=1;i<=6;i++){const m=addDays(mon,-7*i);const w=stepWeek(m);if(w.n)weeks.push({m,...w})}
+  const f=n=>n==null?'—':String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g,'.');const dl=k=>new Date(k+'T12:00').toLocaleDateString('es-ES',{weekday:'narrow'});
+  return `<div class="card steps"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="margin:0">👣 Pasos</h2><button class="btn sm ghost" onclick="Steps.now()" title="Leer ahora del Garmin">↻</button></div>
+   <div class="st-today"><div><div class="stat">${f(ts)}</div><div class="small muted">hoy · objetivo ${f(g)}${st.last?' · leído '+new Date(st.last).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}):''}</div></div>
+    <div class="small ${ts>=g?'st-ok':'muted'}" style="font-weight:650">${ts>=g?'✓ Objetivo cumplido':'Faltan '+f(g-ts)}</div></div>
+   <div class="st-bar"><span style="width:${pct}%" class="${ts>=g?'ok':''}"></span></div>
+   <div class="st-week"><div><div class="muted small">Media esta semana</div><div class="stat" style="font-size:22px">${f(W.avg)}</div></div><div><div class="muted small">Días cumplidos</div><div class="stat" style="font-size:22px">${W.met} / ${W.n}</div></div></div>
+   <div class="st-chart" aria-label="Pasos de los últimos 7 días">${last7.map(x=>`<div class="st-col" title="${fmtDate(x.k)}: ${f(x.s)} pasos (objetivo ${f(x.g)})"><div class="st-v">${x.s==null?'':x.s>=1000?Math.round(x.s/1000)+'k':x.s}</div><div class="st-b"><i style="height:${x.s?Math.max(3,x.s/mx*100):0}%" class="${x.s!=null&&x.s>=x.g?'ok':''}${x.k===today?' now':''}"></i><b style="bottom:${x.g/mx*100}%"></b></div><div class="st-d">${dl(x.k)}</div></div>`).join('')}</div>
+   ${weeks.length?`<table class="small" style="margin-top:12px"><thead><tr><th>Semana</th><th style="text-align:right">Media/día</th><th style="text-align:right">Cumplidos</th></tr></thead><tbody>${weeks.map(w=>`<tr><td>${new Date(w.m+'T12:00').toLocaleDateString('es-ES',{day:'numeric',month:'short'})} – ${new Date(addDays(w.m,6)+'T12:00').toLocaleDateString('es-ES',{day:'numeric',month:'short'})}</td><td style="text-align:right;font-variant-numeric:tabular-nums"><b class="${w.avg>=Steps.goal(w.m)?'st-ok':''}">${f(w.avg)}</b></td><td style="text-align:right">${w.met} / ${w.n}</td></tr>`).join('')}</tbody></table>`:''}
+   <details style="margin-top:10px"><summary class="small muted">Objetivo diario</summary><label class="f" style="margin-top:8px"><span>Mi objetivo (vacío = el que marque Garmin cada día)</span><input type="number" inputmode="numeric" min="0" step="500" value="${+S.settings.stepGoal||''}" placeholder="${f(+((st.days[today]||{}).g)||10000)}" onchange="S.settings.stepGoal=+this.value||0;save();render(true)"></label></details>
+   ${st.error?`<p class="small" style="color:var(--bad);margin:8px 0 0">Garmin: ${esc(st.error)}</p>`:''}</div>`;
+}
 const SYNC_KEY='cuaderno-sync';
 function mergeData(a,b){ // a = local, b = nube
   const newer=(a.updatedAt||'')>=(b.updatedAt||'')?a:b, older=newer===a?b:a;
@@ -665,6 +757,9 @@ function mergeData(a,b){ // a = local, b = nube
   if(out.run)out.run.logs=[...rm.values()].filter(l=>!del.has(l.id)).map(l=>structuredClone(l));
   const ga=(a.run||{}).garmin,gb=(b.run||{}).garmin;if(out.run&&(ga||gb))out.run.garmin=structuredClone((ga&&gb)?((ga.last||'')>=(gb.last||'')?ga:gb):(ga||gb));
   const ca=(a.run||{}).coach,cb=(b.run||{}).coach;if(out.run&&(ca||cb))out.run.coach=structuredClone((ca&&cb)?((ca.date||'')>=(cb.date||'')?ca:cb):(ca||cb));
+  // pasos: unión por día; de cada día, el recuento mayor (el de hoy va creciendo)
+  const sa=a.steps||{},sb=b.steps||{};if(sa.days||sb.days){const days={};[sa.days||{},sb.days||{}].forEach(D=>Object.entries(D).forEach(([k,v])=>{const p=days[k];if(!p||(+v.s||0)>(+p.s||0)||((+v.s||0)===(+p.s||0)&&v.g))days[k]=structuredClone(v)}));
+    const lt=(sa.last||'')>=(sb.last||'')?sa:sb;out.steps={days,last:lt.last||'',error:lt.error||''}}
   out.deleted=[...del];out.draft=a.draft||null;
   return out;
 }
@@ -880,6 +975,7 @@ V.inicio=()=>{
       <button class="btn primary sm" style="margin-top:8px" onclick="startSession('${(todaySess&&!done.has(todaySess.id)?todaySess:next||ACT[0]||{}).id||''}')">Empezar</button></div>
   </div>
   <div class="grid g2">
+    ${stepsCard()}
     ${runHomeCard()}
     <div class="card"><h2>Sesiones</h2><div class="list">${ACT.map(s=>`<div class="li"><div><div class="click" onclick="startSession('${s.id}')"><b>${esc(s.name)}</b></div><div class="small muted">${s.exercises.length} ejercicios · ${s.exercises.reduce((a,e)=>a+(+e.sets||0),0)} series</div></div>
       <div class="row">${done.has(s.id)?'<span class="tag acc">✓ R'+w+'</span>':''}<button class="btn sm" onclick="startSession('${s.id}')">Entrenar</button></div></div>`).join('')}</div>${PAU.length?`<p class="small muted" style="margin:10px 0 0">En pausa: ${PAU.map(s=>esc(s.name)).join(', ')} · <a href="#rutina">cambiar en Rutina</a></p>`:''}</div>
@@ -1525,9 +1621,10 @@ const GG={state:'',busy:false,
     if(!GSync.on||this.busy)return;this.busy=true;
     try{const u=GSync.cfg.url+(GSync.cfg.url.includes('?')?'&':'?')+'token='+encodeURIComponent(GSync.cfg.token)+'&info=1&t='+Date.now();
       const d=await (await fetch(u,{redirect:'follow',cache:'no-store'})).json();
-      this.state=d&&d.garmin&&(d.version||1)>=3?(d.hasKey?'ready':'nokey'):'old';
+      this.state=d&&d.garmin&&(d.version||1)>=3&&(d.steps||0)>=1?(d.hasKey?'ready':'nokey'):'old';this.steps=d&&d.steps;
+      if(this.state==='ready')Steps.auto();
     }catch(e){this.state='error'}
-    this.busy=false;if(view==='datos'&&!isTyping())render();
+    this.busy=false;if(view==='datos'&&!isTyping())render();else if(view==='inicio'&&!isTyping())render(true);
   },
   async call(action,extra){
     const r=await fetch(GSync.cfg.url,{method:'POST',redirect:'follow',body:JSON.stringify(Object.assign({token:GSync.cfg.token,action},extra||{}))});
@@ -1550,7 +1647,7 @@ function garminCard(){
   const g=(S.run&&S.run.garmin)||{};
   let body;
   if(GG.state===''||GG.state==='error')body=`<p class="small muted">${GG.state==='error'?'No se pudo comprobar el script. ':''}Comprobando tu script de Google…</p><button class="btn sm" onclick="GG.check()">Comprobar</button>`;
-  else if(GG.state==='old')body=`<p class="small">Hay una versión nueva de tu script de Google (arregla el tiempo en cada zona). Actualízalo una vez, unos 3 minutos y mejor en el ordenador:</p>
+  else if(GG.state==='old')body=`<p class="small">Hay una versión nueva de tu script de Google (ahora también trae tus <b>pasos diarios</b> del Garmin). Actualízalo una vez, unos 3 minutos y mejor en el ordenador:</p>
     <ol class="small" style="padding-left:20px;margin:8px 0 12px;line-height:1.6">
      <li>Copia el código nuevo: <button class="btn sm primary" onclick="showGasCode()">Ver y copiar código</button></li>
      <li>Abre tu hoja «Cuaderno de entrenamiento» → <b>Extensiones → Apps Script</b>. Borra todo, pega el código nuevo y guarda (💾).</li>
@@ -1568,7 +1665,8 @@ function garminCard(){
   else body=`<p>${g.last?`Última revisión: <b>${new Date(g.last).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</b>${g.error?'':' · '+(g.added?g.added+' carreras nuevas':'nada nuevo')}`:'Conectado. Aún no ha revisado.'}</p>
     ${g.error?`<div class="banner" style="margin:8px 0"><span>${esc(g.error)}</span></div>`:''}
     <p class="small muted">Se revisa solo cada 3 horas. Las carreras nuevas aparecen en la pestaña Carrera, ya asignadas a la sesión de esa semana que te faltaba (la puedes cambiar). La clave caduca al año: Garmin te avisa por email y solo hay que pegar una nueva.</p>
-    <div class="row"><button class="btn primary" onclick="GG.now()">Buscar ahora</button><button class="btn" onclick="GG.state='nokey';render()">Cambiar clave</button></div>`;
+    <p class="small muted">👣 Pasos: ${S.steps&&S.steps.last?'última lectura '+new Date(S.steps.last).toLocaleString('es-ES',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+(S.steps.error?' · error: '+esc(S.steps.error):' · '+Object.keys(S.steps.days).length+' días'):'aún no leídos'}.</p>
+    <div class="row"><button class="btn primary" onclick="GG.now()">Buscar ahora</button><button class="btn" onclick="Steps.now()">Actualizar pasos</button><button class="btn" onclick="GG.state='nokey';render()">Cambiar clave</button></div>`;
   return `<div class="card" style="margin-bottom:14px"><h2>⌚ Garmin: carreras automáticas</h2>${body}</div>`;
 }
 AFTER.datos=()=>{if(GSync.on&&GG.state==='')GG.check()};
@@ -1592,7 +1690,8 @@ const AppUpdate={
   }
 };
 setTimeout(()=>AppUpdate.check(),1500);
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')AppUpdate.check()});
+if(GSync.on)setTimeout(()=>GG.check(),2500);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){AppUpdate.check();if(GG.state==='ready')Steps.auto()}});
 GSync.sync();
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')GSync.sync()});
 window.addEventListener('online',()=>GSync.sync());
