@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)">
 <title>Mi cuaderno de entrenamiento</title>
-<meta name="app-version" content="2026-12-05.5">
+<meta name="app-version" content="2026-12-08.1">
 <style>
 :root{
   --bg:#f6f5f2;--surface:#ffffff;--surface2:#f0efeb;--line:#e3e1db;--text:#1d1c1a;--muted:#6b6862;
@@ -93,6 +93,9 @@ th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;le
 .c-ok{background:var(--text);border-color:var(--text)}
 .c-low{background:var(--bad);border-color:var(--bad)}
 .pill-up{background:var(--good);color:#fff}.pill-hold{background:#e08a1e;color:#fff}.pill-low{background:var(--bad);color:#fff}.pill-top{background:var(--surface2)}.pill-ok{background:#1d1c1a;color:#fff}
+.upwarn{margin-top:10px;padding:9px 12px;border-radius:8px;background:var(--good-bg);color:var(--good);font-size:14px;border:1px solid color-mix(in srgb,var(--good) 40%,transparent)}
+.sets input.kg.subir{border:2px solid var(--good);box-shadow:0 0 0 3px color-mix(in srgb,var(--good) 18%,transparent)}
+.sets input.kg.subir::placeholder{color:var(--good);opacity:.9}
 .hint{font-size:13px;background:var(--surface2);border-radius:8px;padding:8px 10px;margin-top:10px;white-space:pre-wrap}
 details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px}
 .reminder{color:var(--danger);font-weight:600;font-size:13px}
@@ -789,6 +792,9 @@ function lastFor(exId,gym,excludeId){
 }
 function currentWeek(){return routineLogs().reduce((m,l)=>Math.max(m,l.week||0),0)||S.routineWeekStart||1}
 function suggestWeek(sessionId){const w=currentWeek();return routineLogs().some(l=>l.week===w&&l.sessionId===sessionId)?w+1:w}
+// series que la última vez llegaron al máximo cumpliendo el RIR (verde) -> toca subir peso
+function upSets(ref,ranges){if(!ref)return [];const o=[];ref.ex.sets.forEach((s,j)=>{if(ranges[j]&&grade(s,ranges[j])==='up')o.push(j)});return o}
+function needUp(ref,ranges,j,kg){if(!upSets(ref,ranges).includes(j))return false;const a=num(kg),b=num(ref.ex.sets[j].kg);return !(a>b)}
 function fmtSet(s){return `${s.reps||'–'}×${s.kg||'–'}${s.rir!==''&&s.rir!=null?' @'+s.rir:''}`}
 function fmtDate(d){if(!d)return '';const x=new Date(d+'T12:00');return x.toLocaleDateString('es-ES',{weekday:'short',day:'numeric',month:'short'})}
 function todayISO(){const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)}
@@ -909,18 +915,20 @@ function exCard(e,i,ses){
   const lib=S.library.find(l=>keyOf(l.name)===e.id||l.name===e.name);
   const link=def.link||(lib&&lib.link);
   const done=e.sets.length&&e.sets.every(s=>s.reps);
+  const ups=upSets(ref,ranges);
   return `<div class="card ex ${done?'ex-done':''}">
    <div class="ex-head"><div><div class="ex-title">${i+1}. ${esc(e.name)}</div>
      <div class="row small muted" style="gap:6px;margin-top:4px">${def.muscle?`<span class="tag">${esc(def.muscle)}</span>`:''}${def.scheme?`<span class="tag acc">${esc(def.scheme).replace(/\n/g,' · ')}</span>`:''}${def.rest?`<span class="tag">⏱ ${esc(def.rest)}</span>`:''}${(def.warmup||def.feeder)?`<span class="tag">${def.warmup||0} calent. · ${def.feeder||0} feeder</span>`:''}${link?`<a class="tag" href="${esc(link)}" target="_blank" rel="noopener">vídeo ↗</a>`:''}</div>
      ${def.id?`<label class="exnote ${def.reminder?'has':''}"><span>NOTA</span><input type="text" value="${esc(def.reminder||'')}" placeholder="p. ej. GRABARME!" onchange="setReminder('${def.id}',this)"></label>`:''}</div>
      <button class="btn tbtn" onclick="Timer.start(${restSecs(def.rest)})" aria-label="Descanso ${fmtRest(restSecs(def.rest))}">⏱ ${fmtRest(restSecs(def.rest))}</button></div>
    ${ref?`<div class="hint"><b>Última vez${here?' en '+esc(D.gym):' ('+esc(ref.log.gym)+')'}</b> · R${ref.log.week}: ${ref.ex.sets.map(fmtSet).join('  ·  ')} <button class="btn sm ghost" onclick="copyLast(${i})">copiar pesos</button></div>`:''}
+   ${ups.length?`<div class="upwarn">⬆ <b>Toca subir peso</b> en ${ups.length===1?'la serie '+(ups[0]+1):'las series '+ups.map(j=>j+1).join(', ').replace(/, (\d+)$/,' y $1')}: la última vez llegaste al máximo de reps cumpliendo el RIR.</div>`:''}
    ${def.id?notesBlock(def):''}
    ${warmBlock(def)}
    <div class="sets"><div class="h">Serie</div><div class="h">Reps</div><div class="h">kg</div><div class="h">RIR</div>
    ${e.sets.map((s,j)=>{const g=grade(s,ranges[j]);const p=refSet(ref,j);return `<div class="n">${j+1}${ranges[j]&&ranges[j].hi?`<small>${ranges[j].lo===ranges[j].hi?ranges[j].lo:ranges[j].lo+'-'+ranges[j].hi}${ranges[j].target?' '+esc(ranges[j].target):''}</small>`:''}</div>
      <input type="text" inputmode="numeric" class="reps ${g?'g-'+g:''}" title="${GRADE_TXT[g]||''}" value="${esc(s.reps)}" placeholder="${esc(p.reps||'')}" oninput="recolor(${i},${j})" onchange="setVal(${i},${j},'reps',this.value)">
-     <input type="text" inputmode="decimal" value="${esc(s.kg)}" placeholder="${esc(p.kg||'')}" onchange="setVal(${i},${j},'kg',this.value)">
+     <input type="text" inputmode="decimal" class="kg ${needUp(ref,ranges,j,s.kg)?'subir':''}" value="${esc(s.kg)}" placeholder="${esc(p.kg||'')}" title="${ups.includes(j)?'Sube el peso respecto a la última vez ('+esc(ref.ex.sets[j].kg||'')+')':''}" onchange="setVal(${i},${j},'kg',this.value)">
      <input type="text" value="${esc(s.rir)}" placeholder="${esc(p.rir||'')}" oninput="recolor(${i},${j})" onchange="setVal(${i},${j},'rir',this.value)" title="Número o F (fallo)">
 `}).join('')}
    </div>
@@ -949,6 +957,7 @@ function setVal(i,j,k,v){
   const ses=sessionById(D.sessionId)||{exercises:[]};const def=ses.exercises.find(x=>x.id===D.exercises[i].id)||{};
   const g=grade(D.exercises[i].sets[j],parseScheme(def.scheme,D.exercises[i].sets.length)[j]);
   recolor(i,j);
+  if(k==='kg'){const ex=D.exercises[i];const ref=lastFor(ex.id,D.gym,D.editing?D.id:null)||lastFor(ex.id,null,D.editing?D.id:null);const el=document.querySelectorAll('.ex')[i]?.querySelectorAll('.sets input.kg')[j];if(el)el.classList.toggle('subir',needUp(ref,parseScheme(def.scheme,ex.sets.length),j,ex.sets[j].kg))}
   if(k==='rir'&&S.settings.rest&&D.exercises[i].sets[j].reps&&v.trim()&&j<D.exercises[i].sets.length-1)Timer.start(restSecs(def.rest));
 }
 function recolor(i,j){
