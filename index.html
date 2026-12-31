@@ -268,6 +268,16 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px;margin-top:10px
 .hoy-i i{width:10px;height:10px;border-radius:50%;flex:none}
 .hoy-i.ok{color:var(--muted);font-weight:600}
 .card.hoy .btn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.card.hoy{text-align:center}
+.card.hoy>.small{font-size:14px}
+.card.hoy .hoy-l{flex:1;justify-content:center;gap:4px;margin:2px 0 6px}
+.card.hoy .hoy-i{justify-content:center}
+.card.hoy .hoy-l.uno .hoy-i{flex-direction:column;gap:4px;font-size:21px;line-height:25px;white-space:normal;overflow-wrap:anywhere}
+.card.hoy .hoy-l.uno .hoy-i i{width:14px;height:14px}
+.card.hoy .hoy-i.ok i{width:16px;height:16px;display:grid;place-items:center;color:#fff;text-shadow:0 0 2px rgba(0,0,0,.55);font:800 11px/1 system-ui,sans-serif}
+.card.hoy .hoy-i.ok i::before{content:'✓'}
+.card.hoy .hoy-l.uno .hoy-i.ok i{width:24px;height:24px;font-size:15px}
+.card.hoy .btn.sm{font-size:16px;min-height:36px;padding:4px 2px}
 /* Inicio compacto */
 .ses-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
 .ses-t{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:0;padding:8px 12px;border-radius:12px;border:1px solid var(--line);background:var(--surface2);min-width:0}
@@ -2452,10 +2462,10 @@ function todayTile(ACT,next){
       const d=doneToday.some(x=>x.kind==='run')||(r&&runLogFor(r.id)&&(runLogFor(r.id).date===k));return {n,d,act:d?'':`runForm('${r?r.id:''}')`,btn:'Apuntar'}}
     return {n,d:false,act:'',btn:''}});
   const todo=items.find(x=>!x.d&&x.act);
-  const list=items.length?items.map(x=>`<div class="hoy-i${x.d?' ok':''}"><i style="background:${calColor(x.n)}"></i>${x.d?'✓ ':''}${esc(calShort(x.n))}</div>`).join(''):'<div class="stat nx">Descanso</div>';
+  const list=items.length?items.map(x=>`<div class="hoy-i${x.d?' ok':''}"><i style="background:${calColor(x.n)}"></i><span>${esc(calShort(x.n))}</span></div>`).join(''):'<div class="stat nx">Descanso</div>';
   const btn=todo?`<button class="btn primary sm" style="margin-top:auto" onclick="${todo.act}">${todo.btn}</button>`
     :(!items.length||items.every(x=>x.d))&&next?`<div class="small muted" style="margin-top:auto">Siguiente</div><button class="btn sm" onclick="startSession('${next.id}')">${esc(next.name)} ›</button>`:'';
-  return `<div class="card hoy"><div class="muted small">Hoy</div><div class="hoy-l">${list}</div>${btn}</div>`;
+  return `<div class="card hoy"><div class="muted small">Hoy</div><div class="hoy-l${items.length<2?' uno':''}">${list}</div>${btn}</div>`;
 }
 function runHomeCard(){
   if(!S.run||!S.run.sessions.length)return '';
